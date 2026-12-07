@@ -1,0 +1,20 @@
+# build output (generated from your own game files; do not commit)
+build/
+*.cso
+*.shdr
+*.bin
+*.asm
+
+# compiled add-on (attach to GitHub releases instead)
+*.addon64
+*.obj
+*.lib
+*.exp
+*.pdb
+
+# logs
+shimfix_log.txt
+*.log
+
+__pycache__/
+*.pyc

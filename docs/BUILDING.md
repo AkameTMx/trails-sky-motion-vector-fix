@@ -35,7 +35,7 @@ The last line is the **layout**: where this game keeps the camera, the two view-
 ```bat
 python tools\build_shaders.py --install ^
     --game "C:\Program Files (x86)\Steam\steamapps\common\Trails in the Sky 2nd Chapter" ^
-    --decompiler "C:\tools\cmd_Decompiler\cmd_Decompiler.exe"
+    --decompiler "<path to>\cmd_Decompiler\cmd_Decompiler.exe"
 ```
 
 - With `--install`, the fixed shaders are written to `<game>\shimfix\`. Without it they go to `build\shimfix\` (or `--out <folder>`).

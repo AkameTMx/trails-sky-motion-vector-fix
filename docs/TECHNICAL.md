@@ -65,7 +65,7 @@ Many shaders have variations: rigid (unskinned) meshes, wind displacement added 
 
 ## 3. Root cause: fp32 cancellation in absolute world space
 
-Everything above is done in **absolute world coordinates**, in 32-bit floats. In the test scene (Rolent outskirts), the character stood around world position **(-832, 10, 748)**. The view-projection matrix correspondingly carries large translation terms (for example `cb0[16].w` = 1607.7).
+Everything above is done in **absolute world coordinates**, in 32-bit floats. In the test scene, the character stood around world position **(-832, 10, 748)**. The view-projection matrix correspondingly carries large translation terms (for example `cb0[16].w` = 1607.7).
 
 Each clip-space component is a dot product in which large terms (around ±1000) almost cancel to give a small result. For example, for a point at the camera position (captured values):
 
@@ -213,7 +213,7 @@ Because only bytecode is swapped at creation time, nothing in the game's resourc
    - With the earlier diagnostic patch (velocity forced to jitter only), the shimmer disappeared.
    - With the real fix, the shimmer is gone with game TAA, game FSR and OptiScaler FSR 4 (`ffx_12`).
    - No ghosting when moving or turning the camera, and no misplaced geometry.
-   - Tested in Rolent outskirts and in cutscenes.
+   - Tested in field areas and in cutscenes.
 
 ## Coverage
 
@@ -237,7 +237,7 @@ Skipped shaders (left original, so they behave exactly like the unmodified game)
 | `dc3bd0328032962025b9c2bbbc55f707` | same |
 | `98b417012f0a9a2c2789fad899e94e8a` | wind variant where `world.w` is not a literal 1 |
 
-None of them were among the 209 vertex shaders the game created during a Rolent session.
+None of them were among the 209 vertex shaders the game created during a test session.
 
 ## Other Falcom games
 

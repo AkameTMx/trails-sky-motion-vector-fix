@@ -16,7 +16,7 @@ How the shimmer was traced to the motion vectors and then to fp32 precision, inc
   | DLAA / FSR 4 (OptiScaler) | worst |
 
   Only modes that reuse history through per-pixel motion vectors shimmer, so the motion vectors were the prime suspect.
-- Ruled out by the user beforehand: in-game settings, Adrenalin settings, frame-rate cap and vsync, clean driver install.
+- Ruled out beforehand: in-game settings, Adrenalin settings, frame-rate cap and vsync, clean driver install.
 
 ## Tools
 
@@ -39,7 +39,7 @@ How the shimmer was traced to the motion vectors and then to fp32 precision, inc
 
 ## Key steps
 
-1. **Velocity target inspection.** Native capture at Rolent outskirts, camera still, close-up of a character. The velocity target (R16G16_FLOAT, in pixels) is smooth on static scenery (|v| ≈ 0.016 px). On the character it is noisy from vertex to vertex, with a radial "starburst" on each iris: every vertex of the iris fan has a different velocity, although the eye moves rigidly.
+1. **Velocity target inspection.** Native capture in an outdoor field area, camera still, close-up of a character. The velocity target (R16G16_FLOAT, in pixels) is smooth on static scenery (|v| ≈ 0.016 px). On the character it is noisy from vertex to vertex, with a radial "starburst" on each iris: every vertex of the iris fan has a different velocity, although the eye moves rigidly.
 2. **Comparison with DXVK.** The DXVK capture showed **the same per-vertex pattern**. The earlier assumption that the noise was native-only was corrected: the noise is in the game's math on every path.
 3. **Exactness test.** For the face and eye draws, the vertex shader was re-implemented in float64 using the captured vertices, bone palettes (`bones_g`, current and previous), instance data (`instances_g`, world and previous world) and scene constants. The result was compared with the GPU's post-transform output:
 

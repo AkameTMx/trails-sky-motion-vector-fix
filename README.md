@@ -43,7 +43,7 @@ Deeper reading:
 
 Temporal anti-aliasing and upscalers (game TAA, FSR, DLSS/DLAA, FSR 4 via OptiScaler) reuse the previous frame. They rely on a per-pixel **motion vector** that says where each pixel was one frame ago.
 
-The game computes that motion vector by projecting every vertex twice (this frame and last frame) and subtracting the results. It does this in **absolute world coordinates**, and the playable areas are hundreds of units from the world origin (around x = -832, z = 748 in Rolent). At that distance a 32-bit float has only about 4 decimal places left. The two projected positions each pick up rounding noise, and the noise does not cancel when they are subtracted. A character who is standing still therefore gets motion vectors that jump randomly by 0.1–0.4 px per vertex, per frame. The temporal upscaler trusts them, so it samples the history slightly wrong in a different way every frame, and fine detail shimmers.
+The game computes that motion vector by projecting every vertex twice (this frame and last frame) and subtracting the results. It does this in **absolute world coordinates**, and the playable areas are hundreds of units from the world origin (for example around x = -832, z = 748). At that distance a 32-bit float has only about 4 decimal places left. The two projected positions each pick up rounding noise, and the noise does not cancel when they are subtracted. A character who is standing still therefore gets motion vectors that jump randomly by 0.1–0.4 px per vertex, per frame. The temporal upscaler trusts them, so it samples the history slightly wrong in a different way every frame, and fine detail shimmers.
 
 The fix rewrites the position math to be **camera-relative**: positions are taken relative to the camera before being projected, so the numbers stay small and keep full precision. The per-draw constant that moves things back into absolute space is shared between the "this frame" and "last frame" paths, so its rounding error cancels exactly. The result is mathematically the same projection with roughly 1000x less noise.
 
@@ -80,7 +80,7 @@ It takes a few minutes, once per game version.
    ```bat
    python tools\build_shaders.py --install ^
        --game "C:\Program Files (x86)\Steam\steamapps\common\Trails in the Sky 2nd Chapter" ^
-       --decompiler "C:\tools\cmd_Decompiler\cmd_Decompiler.exe"
+       --decompiler "<path to>\cmd_Decompiler\cmd_Decompiler.exe"
    ```
    Use your own game folder and decompiler paths. When it finishes it prints `done: N fixed shaders in ...\shimfix` (for 2nd Chapter v1.5.0.0, N = 1745). The folder then looks like this:
    ```
@@ -137,7 +137,7 @@ Replacement shaders are matched by the original shader's DXBC checksum. If a pat
 
 ## Limitations and known issues
 
-- **A few unusual shaders are left unpatched.** On 2nd Chapter, 7 of 1,752 motion-vector shaders use code shapes the patcher doesn't recognise. They are left original rather than patched by guesswork. None of them were among the shaders the game loaded during the investigation's shader dump (Rolent area). The build tool lists any skipped shaders, and the 2nd Chapter list is in [docs/TECHNICAL.md](docs/TECHNICAL.md#coverage).
+- **A few unusual shaders are left unpatched.** On 2nd Chapter, 7 of 1,752 motion-vector shaders use code shapes the patcher doesn't recognise. They are left original rather than patched by guesswork. None of them were among the shaders the game loaded during testing. The build tool lists any skipped shaders, and the 2nd Chapter list is in [docs/TECHNICAL.md](docs/TECHNICAL.md#coverage).
 - **First load of each shader may stutter once.** The patched shaders count as new to the GPU driver, so the driver compiles them the first time they appear. After that the driver's shader cache handles them as usual.
 - **Tested on one AMD RDNA4 system (RX 9070 XT) with 2nd Chapter.** Other AMD generations and 1st Chapter are untested but expected to behave the same.
 - **Not needed on NVIDIA, and not needed with DXVK.** Neither shows the shimmer. The fix is harmless there, but it hasn't been tested on them.

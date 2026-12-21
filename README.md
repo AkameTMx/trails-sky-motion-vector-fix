@@ -102,7 +102,11 @@ It takes a few minutes, once per game version. The other three fixes don't need 
    To only check whether a game is supported, without building anything, use `--detect` (no decompiler needed).
 5. Start the game from Steam as usual.
 
-## Upgrading from shimfix 1.x
+## Upgrading
+
+**From SkySteady 2.0.0:** close the game and replace `skysteady.addon64`. The fixed shaders stay valid.
+
+**From shimfix 1.x:**
 
 1. Delete `shimfix.addon64` and the `shimfix\` folder from the game folder.
 2. Follow steps 2–4 of [Installation](#installation). Rebuild the shaders even if you had them: version 2.0.0 also improves them slightly (see the [changelog](CHANGELOG.md)).
@@ -138,10 +142,10 @@ With the motion-vector fix, AMD users can stay on native DX11 instead of switchi
 The settings panel shows each fix as available or "not available". After you quit the game, `skysteady\skysteady_log.txt` has the details:
 
 ```
----- SkySteady 2.0.0 loaded (dump=0) ---- fixes: motion vectors on, attachments on, skeleton on, camera on
+---- SkySteady 2.0.1 loaded (dump=0) ---- fixes: motion vectors on, attachments on, skeleton on, camera on
 1745 fixed shaders in the skysteady folder
 attach fix applied (hook at exe+59B0B8)
-skeleton fix applied (hooks at exe+5DF910, +62436E, +62481A)
+skeleton fix applied (hooks at exe+5DF910, +62436E, +62481A, +624641)
 camera fix applied (hooks at exe+272696, +5C3D87)
 ...
 unload: VS creations 3377, replaced 2580 (distinct fixed shaders 141, read failures 0), dumped 0

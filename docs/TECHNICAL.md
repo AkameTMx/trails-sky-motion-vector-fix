@@ -333,7 +333,7 @@ The GPU bone palette of a skinned mesh is built per bone (`+624210`) as `P = Bin
 
 ### The fix
 
-Three hooks:
+Four hooks:
 
 1. **Node update entry (`+5DF910`):** records transform → parent in a lock-free hash table (2^17 entries, 8-way, with a timestamp; entries older than 250 ms are ignored, so stale data after a scene change is never used).
 2. **Current palette (`+62436E`, per bone):** computes `W` in double by walking up the recorded parents to the top of the hierarchy and multiplying the local matrices back down. Each level is checked against the game's stored fp32 world matrix:
@@ -341,10 +341,13 @@ Three hooks:
    - **Translation matches but rotation doesn't:** the game overwrites the rotation after the node update. This happens for look-at heads and spring bones (hair, cloth). The rotation rows are taken from the stored matrix and the translation from the chain.
    - **Neither matches:** the chain restarts from the stored matrix at that level.
 
-   The result is multiplied by `inverse(R)` computed in double from the same fp32 `R` that the GPU multiplies with, so the rendered bone lands on the exact world position. `R` is captured once per mesh (bone 0) and identified by the game's own fp32 inverse, per thread. The result `X` is written where the game expects the rows and cached by bone.
-3. **Previous palette (`+62481A`):** uses the cached `X` when the game's saved copy of `W` is bit-identical to the one the cache entry was built from; otherwise it takes the game's own path.
+   The result is multiplied by `inverse(R)` computed in double from the same fp32 `R` that the GPU multiplies with, so the rendered bone lands on the exact world position. `R` is captured once per mesh (bone 0) and identified by the game's own fp32 inverse, per thread. The result is written where the game expects the rows, and the exact `W` is cached by bone.
+3. **Saving the previous pose (`+624641`):** after drawing, the game copies `R` and every `W` of each drawn mesh into that mesh's own "previous" storage (`+624550`). The hook saves the exact `W` of each bone along with it, keyed by the address of the game's copy and tagged with its fp32 value.
+4. **Previous palette (`+62481A`):** takes the exact `W` saved for that copy, if the tag is still bit-identical, and multiplies it by the exact inverse of the saved `R`. Otherwise it takes the game's own path.
 
-Anything unknown (a transform without a recorded parent, no root captured) falls back to the game's computation. When the "Skeleton" switch is off, all three hooks return to the game's path immediately.
+**Why the previous pose is stored per mesh (2.0.1).** Meshes of one character share bones: the face, eyebrows and irises can all use the head bone. The game builds the palettes mesh by mesh, previous then current. Version 2.0.0 kept one cached value per bone, so the first mesh's current palette overwrote the value that the next mesh needed for its previous palette. That mesh then paired an exact current pose with a rounded previous one, a motion-vector error of up to 0.4 mm, visible as a faint shake of small face details under TAA or FSR. Keeping two values per bone and choosing by the fp32 tag wouldn't be enough: when a bone moves by less than one grid step, both frames have the same tag.
+
+Anything unknown (a transform without a recorded parent, no root captured) falls back to the game's computation. When the "Skeleton" switch is off, all four hooks return to the game's path immediately.
 
 **What didn't work:**
 - An earlier version stopped the walk at the character's root node and accepted levels within 2 mm.
@@ -354,9 +357,9 @@ Both caused a visible jerk of the whole body every few seconds. The root nodes d
 
 ### Verification
 
-- **Offline:** a synthetic 12-level chain at x ≈ 1,622, run for 200 frames in four modes (static, rotating root, overridden rotation, drifting root). The position error was ≤ 0.00002 mm against 0.30–0.41 mm for the game's order, and the frame-to-frame motion was identical to the exact animation.
-- **Live:** in a busy field scene, about 1 million node updates and 43,000 bones per second were computed exactly, with no fallbacks. The previous-frame palette reused the cached result for about 64% of bones; the rest took the game's path, which affects only motion vectors.
-- **In game:** fingers and limbs move smoothly, with no periodic jerk. Attached props stay fixed to the hands.
+- **Offline:** a synthetic 12-level chain at x ≈ 1,622, run for 200 frames in four modes (static, rotating root, overridden rotation, drifting root). The position error was ≤ 0.00002 mm against 0.30–0.41 mm for the game's order, and the frame-to-frame motion was identical to the exact animation. With two meshes sharing a bone, the motion error of the second mesh was 0.24–0.43 mm in 2.0.0 and is ≤ 0.00004 mm in 2.0.1.
+- **Live:** in a busy field scene, about 1 million node updates and 43,000 bones per second were computed exactly, with no fallbacks. While the game isn't updating its nodes, for example when paused, bones can fall back to the game's values. Of 13.3 million previous-frame bones in a test session, 0.2% took the game's path (37% in a 2.0.0 session).
+- **In game:** fingers and limbs move smoothly, with no periodic jerk, and eyebrows and irises are steady with FSR. Attached props stay fixed to the hands.
 
 ## 11. First-person camera: the rounded look-at point
 

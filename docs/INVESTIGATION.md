@@ -73,9 +73,10 @@ After the shimmer fix, three smaller problems became visible. All were the same 
 3. **Find the code.** Hardware write breakpoints on the matrix give the instruction that writes it. Data breakpoints report the instruction *after* the write. Static disassembly of the surrounding function shows the formula.
 4. **Test offline first.** Each fix was compiled into a small test program that runs it against synthetic or recorded data at large coordinates, and its machine-code stubs were checked with a disassembler before anything ran in the game.
 
-Two lessons:
+Three lessons:
 - **A tolerance is not neutral.** The first skeleton versions accepted small mismatches against the game's matrices, or anchored at the character's root. Root nodes drift across the fp32 grid while a character idles, so that turned into a periodic whole-body jerk. The final version uses no anchor and no tolerance where the game's values are exact.
 - **The obvious suspect isn't always the cause.** For the camera judder, the rounded view translation in the view-projection matrix was a real error and is now fixed in the shaders (TECHNICAL §4), but the visible judder came from the look-at point.
+- **Current and previous must be equally precise.** In 2.0.0 the skeleton fix sometimes paired an exact current pose with the game's rounded previous one. With AA off that is invisible; with TAA or FSR it made eyebrows and irises shake faintly. Version 2.0.1 fixes it (TECHNICAL §10). Test such fixes with temporal AA both on and off.
 
 Details: [TECHNICAL.md](TECHNICAL.md), sections 9–12.
 

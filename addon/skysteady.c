@@ -16,9 +16,9 @@
 #include <string.h>
 #include <math.h>
 
-#define SKYSTEADY_VERSION "2.0.0"
+#define SKYSTEADY_VERSION "2.0.1"
 __declspec(dllexport) const char *NAME = "SkySteady";
-__declspec(dllexport) const char *DESCRIPTION = "Steadier Trails in the Sky: fixes TAA/FSR shimmer on characters, shaking glasses and props, stepping fingers and juddering slow camera turns. Each fix can be switched off below.";
+__declspec(dllexport) const char *DESCRIPTION = "Steadier Trails in the Sky: corrects the motion vectors given to TAA/FSR (shimmer on characters) and fixes shaking glasses and props, stepping fingers and juddering slow camera turns. Each fix can be switched off below.";
 
 typedef struct { uint32_t type; uint32_t count; void *data; } pipeline_subobject;
 typedef struct { const void *code; size_t code_size; const char *entry_point;
@@ -270,9 +270,12 @@ static void install_attachfix(void)
 // 0.1-0.4 mm from frame to frame instead of moving smoothly.
 // The fix: a hook on the node update records each transform's parent; a hook in the palette builder then
 // computes W from the chain of local matrices and multiplies it by the exact inverse of R, all in double
-// (validated against the stored W at every level; see sf_walk). The result is cached, so the
-// previous-frame palette (used for motion vectors) can use the same exact value when the game's saved copy of
-// W still matches. Anything unknown falls back to the game's own computation. Switch: "Skeleton".
+// (validated against the stored W at every level; see sf_walk).
+// Motion vectors need the same precision for the previous frame. Once per frame the game copies R and every W of
+// a mesh into the mesh's own "previous" storage; a hook there saves the exact W next to each copy, and a hook in
+// the previous-frame palette builder uses it. The copies are per mesh because meshes share bones (face, eyebrows
+// and irises all use the head bone) and each builds its previous palette just before its current one.
+// Anything unknown falls back to the game's own computation. Switch: "Skeleton".
 
 // Byte patterns ("??" = wildcard), sora_2nd.exe v1.5.0.0. Each must occur exactly once in .text.
 static const char SF_NODE_PAT[] =   // 5DF910: node world update (rcx = transform, rdx = parent world or NULL)
@@ -288,10 +291,17 @@ static const char SF_PREV_PAT[] =   // 624810: previous-frame palette (r12 = bon
     "4d 8d 43 30 e8 ?? ?? ?? ?? 4d 8d 43 20 48 8b d8 48 8d 54 24 70 48 8d 8c 24 e0 00 00 00 e8 ?? ?? ?? ?? 4d 8d 43 10 "
     "4c 8b d0 48 8d 94 24 80 00 00 00 48 8d 8c 24 e0 00 00 00 e8 ?? ?? ?? ?? 4d 8b c3 48 8d 94 24 90 00 00 00 "
     "48 8d 8c 24 e0 00 00 00 4c 8b c8 e8 ?? ?? ?? ?? 41 0f 10 09";
+static const char SF_SAVE_PAT[] =   // 624621: end of "save R and all W as previous" (r9 = skin)
+    "41 0f 11 81 b0 00 00 00 41 0f 11 89 c0 00 00 00 41 0f 11 91 d0 00 00 00 41 0f 11 99 e0 00 00 00 "
+    "45 33 d2 4d 39 91 88 00 00 00 0f 86 bb 00 00 00 4d 8b 99 80 00 00 00 41 8b d2 0f 1f 44 00 00 4d 8b 03 4d 85 c0 "
+    "0f 84 85 00 00 00 41 8b 00 49 8b 89 98 00 00 00 89 04 0a 41 8b 40 04 89 44 0a 04";
 // Offsets in the patterns: hook sites, where the original path continues, and where the hooked path continues.
 enum { SF_NODE_SITE = 0, SF_NODE_RESUME = 5,
        SF_CUR_SITE = 0x0C, SF_CUR_ORIG = 0x11, SF_CUR_DONE = 0x5D,
-       SF_PREV_SITE = 0x0A, SF_PREV_ORIG = 0x12, SF_PREV_DONE = 0x7E };
+       SF_PREV_SITE = 0x0A, SF_PREV_ORIG = 0x12, SF_PREV_DONE = 0x7E,
+       SF_SAVE_SITE = 0x20, SF_SAVE_RESUME = 0x2A };
+// Skinned mesh object: &W per bone, bone count, saved copies of W (64 bytes each), saved R.
+enum { SKIN_BONES = 0x80, SKIN_COUNT = 0x88, SKIN_SAVED = 0x98, SKIN_PREV_R = 0xB0 };
 // Both palette builders keep inv(R) at [rsp+0xE0] and expect the rows of W * inv(R) at rsp+0x90/0x80/0x70/0x60.
 enum { SF_RINV = 0xE0 };
 static const int SF_ROW_OFS[4] = { 0x90, 0x80, 0x70, 0x60 };
@@ -325,17 +335,17 @@ static uint8_t *find_unique(uint8_t *mod, const char *spec, int *count)
 #define PT_WAYS 8
 typedef struct { volatile uint64_t key, parent, stamp, pad; } pt_entry;
 static pt_entry *g_pt;
-static long g_sf_nodes, g_sf_exact, g_sf_fallback, g_sf_relinked, g_sf_rotonly, g_sf_prev_hit, g_sf_prev_miss, g_sf_prev_tagmiss;
+static long g_sf_nodes, g_sf_exact, g_sf_fallback, g_sf_relinked, g_sf_rotonly, g_sf_prev_hit, g_sf_prev_miss, g_sf_prev_tagmiss, g_sf_saved, g_sf_save_walk;
 static bool g_sf_diag;   // skysteady\skelfix.diag: log the counters once per second
 static volatile LONG64 g_sf_diag_last;
 static void sf_diag_tick(void)
 {
-    static long last[10];
+    static long last[12];
     LONG64 now = (LONG64)GetTickCount64(), prev = g_sf_diag_last;
     if (now - prev < 1000 || InterlockedCompareExchange64(&g_sf_diag_last, now, prev) != prev) return;
-    long cur[10] = { g_sf_nodes, g_sf_exact, g_sf_fallback, g_sf_relinked, g_sf_rotonly, g_sf_prev_hit, g_sf_prev_miss, g_sf_prev_tagmiss, g_af_exact_loc, g_af_stored_loc };
-    logf_("skel diag: nodes %ld, bones exact %ld fallback %ld, levels re-anchored %ld rotation-only %ld, prev exact %ld fallback %ld (saved copy differs %ld), attach locator exact %ld stored %ld",
-          cur[0] - last[0], cur[1] - last[1], cur[2] - last[2], cur[3] - last[3], cur[4] - last[4], cur[5] - last[5], cur[6] - last[6], cur[7] - last[7], cur[8] - last[8], cur[9] - last[9]);
+    long cur[12] = { g_sf_nodes, g_sf_exact, g_sf_fallback, g_sf_relinked, g_sf_rotonly, g_sf_prev_hit, g_sf_prev_miss, g_sf_prev_tagmiss, g_af_exact_loc, g_af_stored_loc, g_sf_saved, g_sf_save_walk };
+    logf_("skel diag: nodes %ld, bones exact %ld fallback %ld, levels re-anchored %ld rotation-only %ld, prev exact %ld fallback %ld (saved copy differs %ld), attach locator exact %ld stored %ld, saved %ld (new walk %ld)",
+          cur[0] - last[0], cur[1] - last[1], cur[2] - last[2], cur[3] - last[3], cur[4] - last[4], cur[5] - last[5], cur[6] - last[6], cur[7] - last[7], cur[8] - last[8], cur[9] - last[9], cur[10] - last[10], cur[11] - last[11]);
     memcpy(last, cur, sizeof last);
 }
 
@@ -433,10 +443,42 @@ static int sf_walk(const uint8_t *t, double *E)
 }
 static int sf_world_exact(const uint8_t *t, double *E) { return g_pt ? sf_walk(t, E) : 0; }
 
-// Cache of the last root-relative matrix per bone (keyed by &W), tagged with the stored fp32 W it belongs to.
+// Tables of exact world matrices, tagged with the fp32 matrix W they belong to. g_sc: the last value drawn per bone,
+// keyed by &W. g_sv: the values saved for the previous-frame palettes, keyed by the address of the game's own copy.
 #define SC_BITS 15
-typedef struct { volatile LONG seq; uint64_t key; float tag[16]; double X[16]; } sc_entry;
-static sc_entry *g_sc;
+#define SC_WAYS 4
+typedef struct { volatile LONG seq; uint64_t key; volatile uint64_t stamp; float tag[16]; double E[16]; } sc_entry;
+static sc_entry *g_sc, *g_sv;
+
+static void sc_put(sc_entry *tab, uint64_t key, const float *tag, const double *E)
+{
+    uint32_t h = sf_hash(key), mask = (1u << SC_BITS) - 1; sc_entry *c = NULL;
+    for (int i = 0; i < SC_WAYS; ++i) {
+        sc_entry *e = &tab[(h + i) & mask];
+        if (e->key == key) { c = e; break; }
+        if (!c || e->stamp < c->stamp) c = e;   // free entries have stamp 0
+    }
+    LONG s = c->seq;
+    if (s & 1 || InterlockedCompareExchange(&c->seq, s + 1, s) != s) return;   // another thread is writing it
+    c->key = key; c->stamp = GetTickCount64(); memcpy(c->tag, tag, sizeof c->tag); memcpy(c->E, E, sizeof c->E);
+    InterlockedIncrement(&c->seq);
+}
+// Returns 1 if found with an identical tag, 0 if not found, -1 if found with another tag.
+static int sc_get(const sc_entry *tab, uint64_t key, const float *tag, double *E)
+{
+    uint32_t h = sf_hash(key), mask = (1u << SC_BITS) - 1;
+    for (int i = 0; i < SC_WAYS; ++i) {
+        const sc_entry *c = &tab[(h + i) & mask];
+        LONG s = c->seq;
+        if (s & 1 || c->key != key) continue;
+        MemoryBarrier();
+        int same = memcmp(c->tag, tag, sizeof c->tag) == 0;
+        memcpy(E, c->E, sizeof c->E);
+        MemoryBarrier();
+        return c->seq != s || c->key != key ? 0 : same ? 1 : -1;
+    }
+    return 0;
+}
 
 static void sf_write_rows(uint8_t *fsp, const double *X)
 {
@@ -446,13 +488,30 @@ static void sf_write_rows(uint8_t *fsp, const double *X)
 // The character's root matrix R: the builder copies it to [rsp+0x20] before inverting it (into [rsp+0xE0]) and
 // overwrites that copy while processing bone 0. At bone 0 it is captured per thread and inverted in double; the
 // game's fp32 inverse is kept as the key that identifies the same builder call for the later bones.
-typedef struct { float rinv_game[16]; double rinv[16]; bool valid; } sf_root_t;
+typedef struct { float rinv_game[16]; double rinv[16]; bool valid; float prev[16]; double prev_inv[16]; bool prev_valid; } sf_root_t;
 static DWORD g_sf_tls = TLS_OUT_OF_INDEXES;
 static long g_sf_noroot;
-static const double *sf_root_inverse(uint8_t *fsp, uint64_t bone)
+static sf_root_t *sf_thread_root(void)
 {
     sf_root_t *r = (sf_root_t *)TlsGetValue(g_sf_tls);
-    if (!r) { r = (sf_root_t *)calloc(1, sizeof *r); if (!r) return NULL; TlsSetValue(g_sf_tls, r); }
+    if (!r) { r = (sf_root_t *)calloc(1, sizeof *r); if (r) TlsSetValue(g_sf_tls, r); }
+    return r;
+}
+// Exact inverse of a mesh's saved previous R, computed once per mesh (the bones of a mesh come in a row).
+static const double *sf_prev_root_inverse(const float *Rp)
+{
+    sf_root_t *r = sf_thread_root();
+    if (!r) return NULL;
+    if (!r->prev_valid || memcmp(r->prev, Rp, sizeof r->prev) != 0) {
+        double R[16]; m4_from_f(R, Rp); memcpy(r->prev, Rp, sizeof r->prev);
+        r->prev_valid = m4_inv(R, r->prev_inv);
+    }
+    return r->prev_valid ? r->prev_inv : NULL;
+}
+static const double *sf_root_inverse(uint8_t *fsp, uint64_t bone)
+{
+    sf_root_t *r = sf_thread_root();
+    if (!r) return NULL;
     if (bone == 0) {
         double R[16];
         m4_from_f(R, (const float *)(fsp + 0x20));
@@ -477,25 +536,40 @@ static int sf_current(const uint8_t *W, uint8_t *fsp, uint64_t bone)
     if (!sf_walk(W - 0x40, E)) { g_sf_fallback++; return 0; }
     m4_mul(X, E, Ri);
     sf_write_rows(fsp, X);
-    sc_entry *c = &g_sc[sf_hash((uint64_t)W) & ((1u << SC_BITS) - 1)];
-    InterlockedIncrement(&c->seq);
-    c->key = (uint64_t)W; memcpy(c->tag, tag, sizeof tag); memcpy(c->X, X, sizeof X);
-    InterlockedIncrement(&c->seq);
+    sc_put(g_sc, (uint64_t)W, tag, E);
     g_sf_exact++;
     return 1;
 }
 
-// Previous-frame palette: W = the bone's live world matrix (cache key), saved = the game's saved copy of W.
-static int sf_previous(const uint8_t *W, uint8_t *fsp, const float *saved)
+// Start of a frame: the game copies R and all W of `skin` into its "previous" storage. Save the exact matrices of
+// those W with them: the value drawn last if it belongs to this W, else a new walk.
+static void sf_save(const uint8_t *skin)
+{
+    if (!g_on[FX_SKEL]) return;
+    const uint8_t *const *bones = *(const uint8_t *const *const *)(skin + SKIN_BONES);
+    const uint8_t *saved = *(const uint8_t *const *)(skin + SKIN_SAVED);
+    uint64_t n = *(const uint64_t *)(skin + SKIN_COUNT);
+    if (!bones || !saved) return;
+    for (uint64_t i = 0; i < n; ++i) {
+        const uint8_t *W = bones[i]; if (!W) continue;
+        float tag[16]; double E[16]; memcpy(tag, W, sizeof tag);
+        int hit = sc_get(g_sc, (uint64_t)W, tag, E);
+        if (hit == 0) continue;                                          // not drawn lately
+        if (hit < 0) { if (!sf_walk(W - 0x40, E)) continue; g_sf_save_walk++; }
+        sc_put(g_sv, (uint64_t)(saved + 64 * i), tag, E);
+        g_sf_saved++;
+    }
+}
+
+// Previous-frame palette: saved = the game's saved copy of the bone's W, Rp = the saved copy of R.
+static int sf_previous(const float *saved, uint8_t *fsp, const float *Rp)
 {
     if (!g_on[FX_SKEL]) return 0;
-    sc_entry *c = &g_sc[sf_hash((uint64_t)W) & ((1u << SC_BITS) - 1)];
-    LONG s1 = c->seq;
-    if (s1 & 1 || c->key != (uint64_t)W) { g_sf_prev_miss++; return 0; }
-    double X[16]; float tag[16];
-    memcpy(tag, c->tag, sizeof tag); memcpy(X, c->X, sizeof X);
-    MemoryBarrier();
-    if (c->seq != s1 || memcmp(tag, saved, sizeof tag) != 0) { g_sf_prev_miss++; g_sf_prev_tagmiss++; return 0; }
+    double E[16], X[16];
+    int hit = sc_get(g_sv, (uint64_t)saved, saved, E);
+    const double *Ri = hit == 1 ? sf_prev_root_inverse(Rp) : NULL;
+    if (!Ri) { g_sf_prev_miss++; if (hit < 0) g_sf_prev_tagmiss++; return 0; }
+    m4_mul(X, E, Ri);
     sf_write_rows(fsp, X);
     g_sf_prev_hit++;
     return 1;
@@ -549,10 +623,10 @@ static size_t sf_stub_prev(uint8_t *p, uint8_t *orig, uint8_t *done)
 {
     emit_t e = { p, 0 };
     em(&e, "48 83 EC 20");                         // sub rsp, 0x20
-    em(&e, "48 8B 4D 00");                         // mov rcx, [rbp]        (&W, live)
+    em(&e, "4C 89 E1 48 C1 E1 06");                // mov rcx, r12; shl rcx, 6
+    em(&e, "49 03 8D 98 00 00 00");                // add rcx, [r13+0x98]   (saved copy of W)
     em(&e, "48 8D 54 24 20");                      // lea rdx, [rsp+0x20]   (builder's rsp)
-    em(&e, "4D 89 E0 49 C1 E0 06");                // mov r8, r12; shl r8, 6
-    em(&e, "4D 03 85 98 00 00 00");                // add r8, [r13+0x98]    (saved copy of W)
+    em(&e, "4D 8D 85 B0 00 00 00");                // lea r8, [r13+0xB0]    (saved copy of R)
     em_call(&e, (void *)sf_previous);
     em(&e, "48 83 C4 20 85 C0");                   // add rsp, 0x20; test eax, eax
     size_t jz = em_jz(&e);                         // jz original
@@ -564,6 +638,18 @@ static size_t sf_stub_prev(uint8_t *p, uint8_t *orig, uint8_t *done)
     em_here(&e, jz);
     em(&e, "4D 8B DC 48 8D 54 24 60");             // original: mov r11, r12; lea rdx, [rsp+0x60]
     em_jmp(&e, orig);
+    return e.n;
+}
+
+static size_t sf_stub_save(uint8_t *p, uint8_t *resume)   // in a leaf function: only r9 is live, rsp = 8 (mod 16)
+{
+    emit_t e = { p, 0 };
+    em(&e, "41 51 48 83 EC 20");                   // push r9; sub rsp, 0x20
+    em(&e, "4C 89 C9");                            // mov rcx, r9           (skin)
+    em_call(&e, (void *)sf_save);
+    em(&e, "48 83 C4 20 41 59");                   // add rsp, 0x20; pop r9
+    em(&e, "45 33 D2 4D 39 91 88 00 00 00");       // original: xor r10d, r10d; cmp [r9+0x88], r10
+    em_jmp(&e, resume);                            // (jmp keeps the flags)
     return e.n;
 }
 
@@ -584,27 +670,29 @@ static void install_skelfix(void)
     g_fx_status[FX_SKEL] = "not available: the game code was not recognised (other game or version?)";
     wchar_t p[MAX_PATH]; swprintf(p, MAX_PATH, L"%ls\\skelfix.diag", g_dir); g_sf_diag = file_exists(p);
     uint8_t *mod = (uint8_t *)GetModuleHandleW(NULL);
-    int c1, c2, c3;
-    uint8_t *mn = find_unique(mod, SF_NODE_PAT, &c1), *mc = find_unique(mod, SF_CUR_PAT, &c2), *mp = find_unique(mod, SF_PREV_PAT, &c3);
-    if (c1 != 1 || c2 != 1 || c3 != 1) { logf_("skeleton fix: code patterns found %d/%d/%d times (expected 1 each); not applied", c1, c2, c3); return; }
+    int c1, c2, c3, c4;
+    uint8_t *mn = find_unique(mod, SF_NODE_PAT, &c1), *mc = find_unique(mod, SF_CUR_PAT, &c2), *mp = find_unique(mod, SF_PREV_PAT, &c3), *ms = find_unique(mod, SF_SAVE_PAT, &c4);
+    if (c1 != 1 || c2 != 1 || c3 != 1 || c4 != 1) { logf_("skeleton fix: code patterns found %d/%d/%d/%d times (expected 1 each); not applied", c1, c2, c3, c4); return; }
     g_sf_tls = TlsAlloc();
     if (g_sf_tls == TLS_OUT_OF_INDEXES) { logf_("skeleton fix: no TLS slot; not applied"); return; }
     g_pt = (pt_entry *)VirtualAlloc(NULL, sizeof(pt_entry) << PT_BITS, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     g_sc = (sc_entry *)VirtualAlloc(NULL, sizeof(sc_entry) << SC_BITS, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    g_sv = (sc_entry *)VirtualAlloc(NULL, sizeof(sc_entry) << SC_BITS, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     uint8_t *stubs = af_alloc_near(mn, 4096);
-    if (!g_pt || !g_sc || !stubs) { logf_("skeleton fix: out of memory; not applied"); return; }
-    uint8_t *s_node = stubs, *s_cur = stubs + 0x100, *s_prev = stubs + 0x200;
+    if (!g_pt || !g_sc || !g_sv || !stubs) { logf_("skeleton fix: out of memory; not applied"); return; }
+    uint8_t *s_node = stubs, *s_cur = stubs + 0x100, *s_prev = stubs + 0x200, *s_save = stubs + 0x300;
     sf_stub_node(s_node, mn + SF_NODE_RESUME);
     sf_stub_cur(s_cur, mc + SF_CUR_ORIG, mc + SF_CUR_DONE);
     sf_stub_prev(s_prev, mp + SF_PREV_ORIG, mp + SF_PREV_DONE);
+    sf_stub_save(s_save, ms + SF_SAVE_RESUME);
     DWORD oldp; VirtualProtect(stubs, 4096, PAGE_EXECUTE_READ, &oldp); FlushInstructionCache(GetCurrentProcess(), stubs, 4096);
     HMODULE pin; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void *)sf_record, &pin);
     // Palette hooks first: they work without the node hook (they fall back), the reverse isn't true.
-    if (!write_jmp(mc + SF_CUR_SITE, 5, s_cur) || !write_jmp(mp + SF_PREV_SITE, 8, s_prev) || !write_jmp(mn + SF_NODE_SITE, 5, s_node)) {
+    if (!write_jmp(mc + SF_CUR_SITE, 5, s_cur) || !write_jmp(mp + SF_PREV_SITE, 8, s_prev) || !write_jmp(ms + SF_SAVE_SITE, 10, s_save) || !write_jmp(mn + SF_NODE_SITE, 5, s_node)) {
         logf_("skeleton fix: could not write the hooks; not applied (partially written hooks fall back safely)"); return;
     }
     g_fx_status[FX_SKEL] = NULL;
-    logf_("skeleton fix applied (hooks at exe+%llX, +%llX, +%llX)", (unsigned long long)(mn - mod), (unsigned long long)(mc + SF_CUR_SITE - mod), (unsigned long long)(mp + SF_PREV_SITE - mod));
+    logf_("skeleton fix applied (hooks at exe+%llX, +%llX, +%llX, +%llX)", (unsigned long long)(mn - mod), (unsigned long long)(mc + SF_CUR_SITE - mod), (unsigned long long)(mp + SF_PREV_SITE - mod), (unsigned long long)(ms + SF_SAVE_SITE - mod));
 }
 
 // ---------- First-person camera precision fix ----------
@@ -729,12 +817,12 @@ static void ig_wrapped(const char *t)
 }
 
 static const char *const FX_LABEL[FX_N] = {
-    "Motion vectors (TAA / FSR shimmer on characters)",
+    "Motion vectors (corrected input for TAA / FSR)",
     "Attached objects (shaking glasses and props)",
     "Skeleton (fingers and body moving in tiny steps)",
     "First-person camera (judder in slow camera turns)" };
 static const char *const FX_HELP[FX_N] = {
-    ("Replaces the game's vertex shaders with camera-relative versions. Takes effect for shaders loaded after the "
+    ("Corrects the motion vectors the game gives to TAA and FSR, which removes shimmer on characters. Takes effect for shaders loaded after the "
      "change: restart the game to switch it completely."),
     "Computes where attached objects sit on a character in double precision.",
     "Computes the bone matrices sent to the GPU in double precision.",

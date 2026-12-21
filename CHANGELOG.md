@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.1
+
+**Fixed:** with the skeleton fix on, small face details such as eyebrows and irises could shake very slightly when TAA or an upscaler (FSR, DLSS/DLAA) was used.
+
+A character consists of several meshes that share bones. The skeleton fix kept one precise "last frame" position per bone, so the first mesh to be drawn replaced it and the others got motion vectors based on the game's rounded one. Each mesh now keeps its own precise previous pose. In a test session, the share of bones using the game's rounded previous pose fell from 37% to 0.2%.
+
+**Changed:** the settings panel now says that the motion-vector fix corrects the input for TAA and FSR, not TAA or FSR themselves.
+
+**Upgrading from 2.0.0:** replace `skysteady.addon64`. The shaders are unchanged and don't need rebuilding.
+
 ## 2.0.0: SkySteady
 
 The project is now called **SkySteady**. Version 1.x, "shimfix", fixed only the motion vectors. 2.0.0 adds three fixes for shaking that has the same cause (32-bit rounding far from the map origin) and lets you switch each fix on or off.

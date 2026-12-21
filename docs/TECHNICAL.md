@@ -347,6 +347,8 @@ Four hooks:
 
 **Why the previous pose is stored per mesh (2.0.1).** Meshes of one character share bones: the face, eyebrows and irises can all use the head bone. The game builds the palettes mesh by mesh, previous then current. Version 2.0.0 kept one cached value per bone, so the first mesh's current palette overwrote the value that the next mesh needed for its previous palette. That mesh then paired an exact current pose with a rounded previous one, a motion-vector error of up to 0.4 mm, visible as a faint shake of small face details under TAA or FSR. Keeping two values per bone and choosing by the fp32 tag wouldn't be enough: when a bone moves by less than one grid step, both frames have the same tag.
 
+**Reading while the game writes (2.0.2).** The game may update the same transforms on another thread. Versions 2.0.0 and 2.0.1 read an ancestor's matrices separately to start the chain, to check a level and to multiply. If the game rewrote the ancestor between two of those reads, the check passed on the new data while the running product still came from the old, and the bone ended up near the map origin: a triangle stretched into a beam for one draw. Now every matrix is copied once, and the copy that was checked is the one that is used, so a half-written or outdated matrix fails the check of its level. In addition, the result must agree with the bone's stored `W` to within 16 fp32 grid steps (1e-4 for the rotation); in recordings of normal play it is within about 4. Otherwise the game's own path is used, and the log counts it under "discarded results".
+
 Anything unknown (a transform without a recorded parent, no root captured) falls back to the game's computation. When the "Skeleton" switch is off, all four hooks return to the game's path immediately.
 
 **What didn't work:**
@@ -357,7 +359,8 @@ Both caused a visible jerk of the whole body every few seconds. The root nodes d
 
 ### Verification
 
-- **Offline:** a synthetic 12-level chain at x ≈ 1,622, run for 200 frames in four modes (static, rotating root, overridden rotation, drifting root). The position error was ≤ 0.00002 mm against 0.30–0.41 mm for the game's order, and the frame-to-frame motion was identical to the exact animation. With two meshes sharing a bone, the motion error of the second mesh was 0.24–0.43 mm in 2.0.0 and is ≤ 0.00004 mm in 2.0.1.
+- **Offline:** a synthetic 12-level chain at x ≈ 1,622, run for 200 frames in four modes (static, rotating root, overridden rotation, drifting root). The position error was ≤ 0.00002 mm against 0.30–0.41 mm for the game's order, and the frame-to-frame motion was identical to the exact animation. With two meshes sharing a bone, the motion error of the second mesh was 0.24–0.43 mm in 2.0.0 and is ≤ 0.00004 mm since 2.0.1.
+- **Offline, concurrent updates:** guard pages and single-stepping change one ancestor at every possible read of the calculation (reset to real, real to reset, last frame to this frame, this frame to next). 2.0.1 gave a wrong bone in 155 of 2,064 cases, by up to 1,590 m; 2.0.2 in none of its 556 (it reads less often).
 - **Live:** in a busy field scene, about 1 million node updates and 43,000 bones per second were computed exactly, with no fallbacks. While the game isn't updating its nodes, for example when paused, bones can fall back to the game's values. Of 13.3 million previous-frame bones in a test session, 0.2% took the game's path (37% in a 2.0.0 session).
 - **In game:** fingers and limbs move smoothly, with no periodic jerk, and eyebrows and irises are steady with FSR. Attached props stay fixed to the hands.
 

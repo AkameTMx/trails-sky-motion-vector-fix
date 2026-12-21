@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.2
+
+**Fixed:** very rarely, part of a character could shoot out like a beam for an instant while the skeleton fix was on. Versions 2.0.0 and 2.0.1 are affected, so updating is recommended.
+
+The game updates its skeletons on one thread while another draws them. The skeleton fix read the matrices of a bone's parents more than once, and if the game rewrote one in between, that bone was drawn far away for a single draw. In a 40-minute recording this happened to 25 of roughly 300 million bones. Each matrix is now read once, and the result must agree with the game's own matrix, otherwise the game's is used.
+
+**Tested:** offline, by changing a parent at every possible point of the calculation (2.0.1: 155 of 2,064 cases wrong; 2.0.2: none of 556).
+
+**Upgrading from 2.0.0 or 2.0.1:** replace `skysteady.addon64`. The shaders are unchanged and don't need rebuilding.
+
 ## 2.0.1
 
 **Fixed:** with the skeleton fix on, small face details such as eyebrows and irises could shake very slightly when TAA or an upscaler (FSR, DLSS/DLAA) was used.

@@ -104,7 +104,7 @@ It takes a few minutes, once per game version. The other three fixes don't need 
 
 ## Upgrading
 
-**From SkySteady 2.0.0:** close the game and replace `skysteady.addon64`. The fixed shaders stay valid.
+**From SkySteady 2.0.0 or 2.0.1:** close the game and replace `skysteady.addon64`. The fixed shaders stay valid.
 
 **From shimfix 1.x:**
 
@@ -142,7 +142,7 @@ With the motion-vector fix, AMD users can stay on native DX11 instead of switchi
 The settings panel shows each fix as available or "not available". After you quit the game, `skysteady\skysteady_log.txt` has the details:
 
 ```
----- SkySteady 2.0.1 loaded (dump=0) ---- fixes: motion vectors on, attachments on, skeleton on, camera on
+---- SkySteady 2.0.2 loaded (dump=0) ---- fixes: motion vectors on, attachments on, skeleton on, camera on
 1745 fixed shaders in the skysteady folder
 attach fix applied (hook at exe+59B0B8)
 skeleton fix applied (hooks at exe+5DF910, +62436E, +62481A, +624641)

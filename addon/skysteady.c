@@ -16,7 +16,7 @@
 #include <string.h>
 #include <math.h>
 
-#define SKYSTEADY_VERSION "2.0.1"
+#define SKYSTEADY_VERSION "2.0.2"
 __declspec(dllexport) const char *NAME = "SkySteady";
 __declspec(dllexport) const char *DESCRIPTION = "Steadier Trails in the Sky: corrects the motion vectors given to TAA/FSR (shimmer on characters) and fixes shaking glasses and props, stepping fingers and juddering slow camera turns. Each fix can be switched off below.";
 
@@ -335,7 +335,7 @@ static uint8_t *find_unique(uint8_t *mod, const char *spec, int *count)
 #define PT_WAYS 8
 typedef struct { volatile uint64_t key, parent, stamp, pad; } pt_entry;
 static pt_entry *g_pt;
-static long g_sf_nodes, g_sf_exact, g_sf_fallback, g_sf_relinked, g_sf_rotonly, g_sf_prev_hit, g_sf_prev_miss, g_sf_prev_tagmiss, g_sf_saved, g_sf_save_walk;
+static long g_sf_nodes, g_sf_exact, g_sf_fallback, g_sf_relinked, g_sf_rotonly, g_sf_prev_hit, g_sf_prev_miss, g_sf_prev_tagmiss, g_sf_saved, g_sf_save_walk, g_sf_disagree;
 static bool g_sf_diag;   // skysteady\skelfix.diag: log the counters once per second
 static volatile LONG64 g_sf_diag_last;
 static void sf_diag_tick(void)
@@ -410,8 +410,19 @@ static int sf_level(const float *L, const float *Wp, const float *W)
 // Each level is checked against the engine's stored world matrix (sf_level); a rotation overwritten by the game
 // (look-at, spring bones) is taken from the stored matrix with the exact translation kept; any other mismatch is
 // re-anchored to the stored matrix there, so the result is always what the game would draw, minus the rounding.
-// Returns 0 if t's own parent is unknown (the caller then keeps the game's value).
-static int sf_walk(const uint8_t *t, double *E)
+//
+// Another thread may be updating these transforms at the same moment. So every matrix is copied once, and the copy
+// that was checked is the one that is used; a half-written or outdated matrix then fails the check of its level.
+// As a last line of defence the result must agree with `ref`, the bone's stored matrix as the caller read it, to
+// within a few fp32 grid steps (normally it is within about 4).
+// Returns 0 if t's own parent is unknown or the result doesn't agree (the caller then keeps the game's value).
+static bool sf_agrees(const double *E, const float *ref)
+{
+    double big = fmax(fabs(ref[12]), fmax(fabs(ref[13]), fabs(ref[14]))), tol = 16 * ulp32(big) + 1e-5;
+    for (int i = 0; i < 16; ++i) if (!(fabs(E[i] - ref[i]) <= (i >= 12 ? tol : 1e-4 * (1 + fabs(ref[i]))))) return false;
+    return true;
+}
+static int sf_walk(const uint8_t *t, const float *ref, double *E)
 {
     const uint8_t *chain[64]; int n = 0; bool top_is_root = false;
     uint64_t now = GetTickCount64();
@@ -423,13 +434,11 @@ static int sf_walk(const uint8_t *t, double *E)
         chain[n++] = (const uint8_t *)p;
     }
     if (n == 1 && !top_is_root) return 0;                               // own parent unknown
-    const uint8_t *top = chain[n - 1];
-    double L[16], tmp[16];
-    if (top_is_root && memcmp(top, top + 0x40, 64) == 0) m4_from_f(E, (const float *)top);   // top node: world = local
-    else m4_from_f(E, (const float *)(top + 0x40));
+    float Lf[16], Wf[16], Wp[16]; double L[16], tmp[16];
+    memcpy(Wp, chain[n - 1] + 0x40, sizeof Wp); m4_from_f(E, Wp);       // top node: its world matrix is exact
     for (int j = n - 2; j >= 0; --j) {
-        const float *Lf = (const float *)chain[j], *Wf = (const float *)(chain[j] + 0x40);
-        int lv = sf_level(Lf, (const float *)(chain[j + 1] + 0x40), Wf);
+        memcpy(Lf, chain[j], sizeof Lf); memcpy(Wf, chain[j] + 0x40, sizeof Wf);
+        int lv = sf_level(Lf, Wp, Wf);
         if (lv & LV_TRANS) {
             m4_from_f(L, Lf);
             m4_mul(tmp, L, E); memcpy(E, tmp, sizeof tmp);
@@ -438,10 +447,16 @@ static int sf_walk(const uint8_t *t, double *E)
             m4_from_f(E, Wf);
             g_sf_relinked++;
         }
+        memcpy(Wp, Wf, sizeof Wp);
     }
+    if (!sf_agrees(E, ref)) { g_sf_disagree++; return 0; }
     return 1;
 }
-static int sf_world_exact(const uint8_t *t, double *E) { return g_pt ? sf_walk(t, E) : 0; }
+static int sf_world_exact(const uint8_t *t, double *E)
+{
+    float ref[16]; memcpy(ref, t + 0x40, sizeof ref);
+    return g_pt ? sf_walk(t, ref, E) : 0;
+}
 
 // Tables of exact world matrices, tagged with the fp32 matrix W they belong to. g_sc: the last value drawn per bone,
 // keyed by &W. g_sv: the values saved for the previous-frame palettes, keyed by the address of the game's own copy.
@@ -533,7 +548,7 @@ static int sf_current(const uint8_t *W, uint8_t *fsp, uint64_t bone)
     if (!g_on[FX_SKEL]) return 0;
     const double *Ri = sf_root_inverse(fsp, bone);
     if (!Ri) { g_sf_noroot++; g_sf_fallback++; return 0; }
-    if (!sf_walk(W - 0x40, E)) { g_sf_fallback++; return 0; }
+    if (!sf_walk(W - 0x40, tag, E)) { g_sf_fallback++; return 0; }
     m4_mul(X, E, Ri);
     sf_write_rows(fsp, X);
     sc_put(g_sc, (uint64_t)W, tag, E);
@@ -555,7 +570,7 @@ static void sf_save(const uint8_t *skin)
         float tag[16]; double E[16]; memcpy(tag, W, sizeof tag);
         int hit = sc_get(g_sc, (uint64_t)W, tag, E);
         if (hit == 0) continue;                                          // not drawn lately
-        if (hit < 0) { if (!sf_walk(W - 0x40, E)) continue; g_sf_save_walk++; }
+        if (hit < 0) { if (!sf_walk(W - 0x40, tag, E)) continue; g_sf_save_walk++; }
         sc_put(g_sv, (uint64_t)(saved + 64 * i), tag, E);
         g_sf_saved++;
     }
@@ -916,7 +931,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r)
     } else if (reason == DLL_PROCESS_DETACH) {
         logf_("unload: VS creations %ld, replaced %ld (distinct fixed shaders %ld, read failures %ld), dumped %ld", g_seen, g_replaced, g_unique, g_failed, g_dumped);
         if (g_af_ret) logf_("unload: attach fix computations %ld (degenerate %ld; locator from skeleton %ld, stored %ld)", g_af_calls, g_af_singular, g_af_exact_loc, g_af_stored_loc);
-        if (g_pt) logf_("unload: skeleton fix: node updates %ld; bones exact %ld, fallback %ld (no root %ld), levels re-anchored %ld, rotation-only %ld; previous-frame exact %ld, fallback %ld", g_sf_nodes, g_sf_exact, g_sf_fallback, g_sf_noroot, g_sf_relinked, g_sf_rotonly, g_sf_prev_hit, g_sf_prev_miss);
+        if (g_pt) logf_("unload: skeleton fix: node updates %ld; bones exact %ld, fallback %ld (no root %ld), levels re-anchored %ld, rotation-only %ld; previous-frame exact %ld, fallback %ld; discarded results %ld", g_sf_nodes, g_sf_exact, g_sf_fallback, g_sf_noroot, g_sf_relinked, g_sf_rotonly, g_sf_prev_hit, g_sf_prev_miss, g_sf_disagree);
         if (g_cf) logf_("unload: camera fix: precise view direction used %ld times", g_cf->hits);
         HMODULE rs = find_reshade();
         if (rs) { unreg_addon_fn ua = (unreg_addon_fn)GetProcAddress(rs, "ReShadeUnregisterAddon"); if (ua) ua(h); }

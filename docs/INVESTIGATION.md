@@ -53,13 +53,31 @@ How the shimmer was traced to the motion vectors and then to fp32 precision, inc
 4. **Simulated fixes.** Projection-only camera-relative math still left 0.07–0.2 px of error. Full camera-relative math with a high-precision per-draw constant reached about 1e-4 px. The shared-constant fp32 form (see [TECHNICAL.md](TECHNICAL.md#4-the-fix-camera-relative-evaluation-with-a-shared-constant)) was just as accurate.
 5. **Diagnostic in game.** All 140 motion-vector vertex shaders the game loaded were patched so that the previous position equals the current one (velocity = camera jitter only). **The shimmer disappeared on native AMD DX11, with TAA and with FSR.** This confirmed the motion vectors as the cause. The diagnostic discards real motion, so it was only a test.
 6. **Real fix.** The camera-relative patch was verified in RenderDoc replay against the float64 reference (about 1000x lower error), tested in game (no shimmer, no ghosting), then extended from the 140 loaded shaders to all 1,745 recognisable shaders in `shader.pac`.
-7. **FSR 4.** Native DX11 + ReShade/shimfix (`dxgi.dll`) + OptiScaler (`winmm.dll`, `Dx11Upscaler = ffx_12`): FSR 4 runs and the shimmer is gone.
+7. **FSR 4.** Native DX11 + ReShade with the add-on (`dxgi.dll`) + OptiScaler (`winmm.dll`, `Dx11Upscaler = ffx_12`): FSR 4 runs and the shimmer is gone.
 
 ## Dead ends worth knowing about
 
 - **3DMigoto 1.4.10 crashes the game at startup** (access violation in `sora_2nd.exe` during shader loading), even with no shader overrides. Its wrapped swap chain returns `E_NOINTERFACE` for `IDXGISwapChain2/3`, which the game queries right after creating the swap chain and apparently uses without checking. The ReShade add-on route avoids this.
 - **The game won't launch outside Steam** (exits with code 1), so RenderDoc has to be attached through a Steam launch option: `"<RenderDoc>\renderdoccmd.exe" capture -w %command%`.
 - **Double-precision constants** were accepted by the driver but gave wrong results in replay. The shared-constant fp32 scheme made them unnecessary.
+
+## Later: the shaking (version 2.0.0)
+
+After the shimmer fix, three smaller problems became visible. All were the same kind of fp32 rounding, but in the game's CPU code, so they happened on every GPU and with AA off. Each was tracked down the same way, without modifying anything until the cause was clear:
+
+1. **Measure in the running game.** A read-only memory scan finds the object's matrix (for example a pair of glasses, a finger bone, the camera). A sampler then reads it every frame while the game is focused; the game pauses when it isn't.
+2. **Separate the symptom from the noise.** Comparing with an exact double-precision recomputation shows how much of the motion is real.
+   - Glasses: a ±0.25 mm two-frame oscillation relative to the head.
+   - Fingers: 0.1–0.4 mm steps from the world-space bone chain.
+   - First-person camera: 2.4 px steps in the view direction from a look-at point stored 10 cm ahead.
+3. **Find the code.** Hardware write breakpoints on the matrix give the instruction that writes it. Data breakpoints report the instruction *after* the write. Static disassembly of the surrounding function shows the formula.
+4. **Test offline first.** Each fix was compiled into a small test program that runs it against synthetic or recorded data at large coordinates, and its machine-code stubs were checked with a disassembler before anything ran in the game.
+
+Two lessons:
+- **A tolerance is not neutral.** The first skeleton versions accepted small mismatches against the game's matrices, or anchored at the character's root. Root nodes drift across the fp32 grid while a character idles, so that turned into a periodic whole-body jerk. The final version uses no anchor and no tolerance where the game's values are exact.
+- **The obvious suspect isn't always the cause.** For the camera judder, the rounded view translation in the view-projection matrix was a real error and is now fixed in the shaders (TECHNICAL §4), but the visible judder came from the look-at point.
+
+Details: [TECHNICAL.md](TECHNICAL.md), sections 9–12.
 
 ## Notes for a bug report
 

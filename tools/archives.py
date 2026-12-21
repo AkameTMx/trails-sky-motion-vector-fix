@@ -9,7 +9,7 @@ entries are zstd-compressed, and those games' shaders use a different code shape
 import mmap, os, struct
 
 P3A_MAGIC = b"PH3ARCV\0"
-SKIP_DIRS = {"shimfix", "build"}
+SKIP_DIRS = {"skysteady", "shimfix", "build"}
 
 
 def scan_dxbc(buf):

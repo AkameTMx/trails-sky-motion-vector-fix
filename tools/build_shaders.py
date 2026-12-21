@@ -1,4 +1,4 @@
-"""Build shimfix's fixed vertex shaders from your own copy of Trails in the Sky 1st or 2nd Chapter.
+"""Build SkySteady's fixed vertex shaders (the motion-vector fix) from your own copy of Trails in the Sky 1st or 2nd Chapter.
 
     python tools/build_shaders.py --game "<game folder>" --detect
     python tools/build_shaders.py --game "<game folder>" --decompiler "<path>\\cmd_Decompiler.exe" [--install]
@@ -14,7 +14,7 @@ Steps
   5. Reassemble with cmd_Decompiler (-a --copy-reflection), keeping the original reflection data.
   6. Check each result with ID3D11Device::CreateVertexShader on your GPU (skip with --no-validate).
   7. Write <out>\\<hash>.cso, where <hash> is the original shader's DXBC checksum: the add-on uses it to
-     find the replacement. With --install, <out> is <game>\\shimfix.
+     find the replacement. With --install, <out> is <game>\\skysteady.
 
 Requires Python 3.8+ on Windows.
 """
@@ -57,8 +57,8 @@ def main():
     ap.add_argument("--detect", action="store_true", help="only report what was found; no decompiler needed")
     ap.add_argument("--decompiler", help="path to 3DMigoto cmd_Decompiler.exe")
     ap.add_argument("--work", default=os.path.join(HERE, "..", "build"), help="scratch folder (default: build\\)")
-    ap.add_argument("--out", help="output folder for <hash>.cso (default: <work>\\shimfix)")
-    ap.add_argument("--install", action="store_true", help="write the .cso files to <game>\\shimfix")
+    ap.add_argument("--out", help="output folder for <hash>.cso (default: <work>\\skysteady)")
+    ap.add_argument("--install", action="store_true", help="write the .cso files to <game>\\skysteady")
     ap.add_argument("--no-validate", action="store_true", help="skip the CreateVertexShader check")
     a = ap.parse_args()
     if not a.detect and not a.decompiler:
@@ -90,7 +90,7 @@ def main():
 
     work = os.path.abspath(a.work)
     orig, fix = os.path.join(work, "orig"), os.path.join(work, "fix")
-    out = os.path.join(a.game, "shimfix") if a.install else os.path.abspath(a.out or os.path.join(work, "shimfix"))
+    out = os.path.join(a.game, "skysteady") if a.install else os.path.abspath(a.out or os.path.join(work, "skysteady"))
     dec = os.path.abspath(a.decompiler)
     for d in (orig, fix, out):
         os.makedirs(d, exist_ok=True)
@@ -153,6 +153,10 @@ def main():
         shutil.copyfile(src, os.path.join(out, h + ".cso"))
         ok += 1
     print("done: %d fixed shaders in %s%s" % (ok, out, "" if not failed else " (%d rejected)" % failed))
+    old = [n for n in ("shimfix.addon64", "shimfix") if os.path.exists(os.path.join(a.game, n))]
+    if a.install and old:
+        print("note: the game folder still has %s from version 1.x of this fix (then called shimfix). Delete %s; "
+              "skysteady.addon64 replaces it." % (" and ".join(old), "them" if len(old) > 1 else "it"))
 
 
 if __name__ == "__main__":

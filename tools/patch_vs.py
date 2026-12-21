@@ -14,6 +14,12 @@ The patch rewrites both into a camera-relative form (C = camera position, viewIn
     Kcur  = Mcur * (C, 1)
     Kprev = Kcur + (Mprev - Mcur) * (C, 1)
 Kprev is derived from Kcur, so the rounding error of K is shared and cancels in the velocity.
+Mathematically Kcur is the projection matrix's 4th column (the view maps the camera to the origin), but the
+game's viewProj carries a rounded view translation (about -R*C, ~1000 at typical map positions), which makes
+Kcur wobble by up to ~5e-4 clip units as the camera turns: the whole image shakes slightly when the camera
+moves slowly. When cb_scene also has proj_g, Kcur is taken from proj_g's 4th column instead (exact, small
+numbers), unless the two differ by more than 0.01 (then the pass doesn't fill proj_g consistently and the
+computed value is kept).
 
 Register and offset numbers differ between games; they are passed in as a Layout, normally built from
 the shader's own reflection data (see layout_from_reflection).
@@ -31,9 +37,10 @@ from collections import namedtuple
 # viewproj : first register of viewProj_g;  prev_viewproj: first register of prevViewProj_g
 # campos   : first register of viewInv_g (camera position = its rows' .w)
 # inst_slot: texture slot of instances_g (tN); world / prev_world: byte offsets of the 3 matrix rows
-Layout = namedtuple("Layout", "cb viewproj prev_viewproj campos inst_slot world prev_world")
+# proj     : first register of proj_g, or None
+Layout = namedtuple("Layout", "cb viewproj prev_viewproj campos inst_slot world prev_world proj", defaults=(None,))
 
-SKY2 = Layout(cb=0, viewproj=16, prev_viewproj=75, campos=4, inst_slot=15, world=0, prev_world=48)
+SKY2 = Layout(cb=0, viewproj=16, prev_viewproj=75, campos=4, inst_slot=15, world=0, prev_world=48, proj=8)
 
 LD = re.compile(r"^ld_structured_indexable\(structured_buffer, stride=\d+\)\([^)]*\) (r\d+)\.xyzw?, "
                 r"(r\d+)\.(\w), l\((\d+)\), t(\d+)\.(?:[xyzw]{3}w|xyz)$")
@@ -58,9 +65,10 @@ def layout_from_reflection(refl):
     v, m = refl.cbuffers[cb], refl.structs[inst]
     if any(v[k][0] % 16 for k in ("viewProj_g", "prevViewProj_g", "viewInv_g")):
         return None
+    proj = v["proj_g"][0] // 16 if "proj_g" in v and v["proj_g"][0] % 16 == 0 else None
     return Layout(cb=refl.bindings[cb][1], viewproj=v["viewProj_g"][0] // 16,
                   prev_viewproj=v["prevViewProj_g"][0] // 16, campos=v["viewInv_g"][0] // 16,
-                  inst_slot=refl.bindings[inst][1], world=m["world"], prev_world=m["prevWorld"])
+                  inst_slot=refl.bindings[inst][1], world=m["world"], prev_world=m["prevWorld"], proj=proj)
 
 
 def _dest(line):
@@ -195,6 +203,17 @@ def patch_asm(text, lay=SKY2):
                "add %s.xyzw, %s[%d].xyzw, -%s[%d].xyzw" % (DA, CB, lay.prev_viewproj + i, CB, lay.viewproj + i),
                "dp4 %s.x, %s.xyzw, %s.xyzw" % (DB, DA, DF),
                "add %s.%s, %s.%s, %s.x" % (K["prev"], comp, K["cur"], comp, DB)]
+    if lay.proj is not None:
+        # Kcur := proj_g column 3 if it agrees with the computed Kcur to 0.01; Kprev keeps its offset from Kcur
+        kc += ["mov %s.%s, %s[%d].w" % (DA, c, CB, lay.proj + i) for i, c in enumerate("xyzw")]
+        kc += ["add %s.xyzw, %s.xyzw, -%s.xyzw" % (DF, K["cur"], DA),
+               "max %s.xyzw, %s.xyzw, -%s.xyzw" % (DF, DF, DF),
+               "max %s.xy, %s.xyxx, %s.zwzz" % (DF, DF, DF),
+               "max %s.x, %s.x, %s.y" % (DF, DF, DF),
+               "lt %s.x, %s.x, l(0.010000)" % (DF, DF),
+               "add %s.xyzw, %s.xyzw, -%s.xyzw" % (DB, K["prev"], K["cur"]),
+               "movc %s.xyzw, %s.xxxx, %s.xyzw, %s.xyzw" % (K["cur"], DF, DA, K["cur"]),
+               "add %s.xyzw, %s.xyzw, %s.xyzw" % (K["prev"], K["cur"], DB)]
     ins(jfirst, kc)
     repl = {}
     for which in ("cur", "prev"):

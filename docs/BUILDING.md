@@ -1,6 +1,6 @@
 # Building
 
-There are two parts: the **add-on** (`shimfix.addon64`) and the **fixed shaders** (`shimfix\*.cso`). The shaders are generated on the user's PC from their own copy of the game, so neither the repository nor the releases contain game data.
+There are two parts: the **add-on** (`skysteady.addon64`) and the **fixed shaders** for the motion-vector fix (`skysteady\*.cso`). The shaders are generated on the user's PC from their own copy of the game, so neither the repository nor the releases contain game data.
 
 ## Fixed shaders: `tools/build_shaders.py`
 
@@ -38,7 +38,8 @@ python tools\build_shaders.py --install ^
     --decompiler "<path to>\cmd_Decompiler\cmd_Decompiler.exe"
 ```
 
-- With `--install`, the fixed shaders are written to `<game>\shimfix\`. Without it they go to `build\shimfix\` (or `--out <folder>`).
+- With `--install`, the fixed shaders are written to `<game>\skysteady\`. Without it they go to `build\skysteady\` (or `--out <folder>`).
+- If the game folder still has `shimfix.addon64` or a `shimfix\` folder from version 1.x, the tool reminds you to delete them.
 - `--archive <file>` names the shader archive explicitly if auto-detection doesn't find it. Auto-detection looks for files named like `shader.pac`.
 - `--work <folder>` sets the scratch folder (default `build\`).
 
@@ -49,10 +50,10 @@ Expected output for 2nd Chapter v1.5.0.0:
     patched 1745, no motion-vector output 446, skipped 7
       skipped 27a732cda7fe6cf070bbd8ad6edb127c: cur clip group size
       ...
-done: 1745 fixed shaders in ...\shimfix
+done: 1745 fixed shaders in ...\skysteady
 ```
 
-For that version, the result is byte-identical to the shader set that was tested in game. For another game or version, compare the counts: a high skip rate means the shaders have a code shape the patcher doesn't know. That is safe, since skipped shaders stay original, but the fix will be incomplete.
+For that version, the result is byte-identical to the shader set that was tested in game. (The counts are the same as in 1.x, but the shaders differ: since 2.0.0, `Kcur` is taken from the projection matrix; see TECHNICAL §4.) For another game or version, compare the counts: a high skip rate means the shaders have a code shape the patcher doesn't know. That is safe, since skipped shaders stay original, but the fix will be incomplete.
 
 ### Individual tools
 
@@ -62,42 +63,46 @@ For that version, the result is byte-identical to the shader set that was tested
 python tools\patch_vs.py in.asm out.asm original.bin
 
 :: check blobs against the local D3D11 driver
-python tools\validate_vs.py "build\shimfix\*.cso"
+python tools\validate_vs.py "build\skysteady\*.cso"
 ```
 
 ## Add-on
 
-The add-on is a single C file with no dependencies beyond the Windows SDK headers. It doesn't need the ReShade headers.
+The add-on is a single C file with no dependencies beyond the Windows SDK headers. It doesn't need the ReShade or ImGui headers, and it uses no inline assembly (the hook stubs are written as bytes at runtime), so any C compiler for x64 Windows works. `skysteady.rc` adds the version shown in ReShade's Add-ons tab; it is optional.
 
 **Zig** (a small self-contained C compiler; `winget install zig.zig`):
 
 ```bat
 cd addon
-zig cc -shared -O2 -target x86_64-windows-gnu -o shimfix.addon64 shimfix.c -lkernel32
+zig cc -shared -O2 -target x86_64-windows-gnu -o skysteady.addon64 skysteady.c skysteady.rc -lkernel32
 ```
 
 **MSVC** (from a "x64 Native Tools Command Prompt"):
 
 ```bat
 cd addon
-cl /nologo /O2 /LD shimfix.c /Fe:shimfix.addon64 kernel32.lib
+rc /nologo skysteady.rc
+cl /nologo /O2 /LD skysteady.c skysteady.res /Fe:skysteady.addon64 kernel32.lib
 ```
 
-Copy `shimfix.addon64` next to the game's exe. It must be a 64-bit build, and ReShade must be the add-on-support build.
+Copy `skysteady.addon64` next to the game's exe. It must be a 64-bit build, and ReShade must be the add-on-support build.
+
+The CPU-side fixes find the game code by byte patterns (see TECHNICAL §12). After a game update, check the log or the settings panel: a fix shown as "not available" needs its pattern updated in `skysteady.c`.
 
 ## Packaging a release
 
 A release zip should contain **only your own files**:
 
 ```
-shimfix.addon64
+skysteady.addon64
 tools\build_shaders.py
 tools\patch_vs.py
 tools\dxbc_reflect.py
 tools\archives.py
 tools\validate_vs.py
 README.md
+CHANGELOG.md
 LICENSE
 ```
 
-Do **not** include `.cso` files, a `build\` folder, `cmd_Decompiler` (users download it from 3DMigoto), or logs.
+Do **not** include `.cso` files, a `build\` folder, `cmd_Decompiler` (users download it from 3DMigoto), `settings.ini`, or logs.

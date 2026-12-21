@@ -4,7 +4,7 @@ A ReShade add-on, plus a build tool, that makes *Trails in the Sky 1st Chapter* 
 
 | Fix | What you see without it | Who's affected |
 |---|---|---|
-| **Motion vectors** | Shimmer on eye irises, hair and clothing with TAA, the game's FSR or FSR 4, mostly in windy areas and cutscenes | AMD GPUs on native DX11 |
+| **Motion vectors** | Shimmer on characters' eyes, hair and clothing, mostly in windy areas and cutscenes. Caused by noisy motion vectors, so it is strongest with TAA, FSR and FSR 4, which rely on them | Seen on AMD with native DX11; not seen on NVIDIA or through DXVK |
 | **Attached objects** | Glasses and hand-held props shake on the character | Everyone |
 | **Skeleton** | Fingers and limbs move in tiny steps instead of smoothly | Everyone |
 | **First-person camera** | The whole picture judders at the end of a slow camera turn, outdoors | Everyone |
@@ -46,7 +46,7 @@ Deeper reading:
 
 ## How it works (short version)
 
-**Motion vectors.** Temporal anti-aliasing and upscalers (game TAA, FSR, DLSS/DLAA, FSR 4 via OptiScaler) reuse the previous frame. They rely on a per-pixel motion vector that says where each pixel was one frame ago. The game computes it by projecting every vertex twice (this frame and last frame) in absolute world coordinates and subtracting the results. Both positions pick up rounding noise that doesn't cancel. A character who is standing still therefore gets motion vectors that jump randomly by 0.1–0.4 px, and fine detail shimmers. SkySteady swaps in rewritten vertex shaders that work **relative to the camera**, where the numbers stay small. The projection is mathematically the same, with about 1000 times less noise. The shaders are replaced while the game loads them, matched by checksum.
+**Motion vectors.** Temporal anti-aliasing and upscalers (game TAA, FSR, DLSS/DLAA, FSR 4 via OptiScaler) reuse the previous frame. They rely on a per-pixel motion vector that says where each pixel was one frame ago. The game computes it by projecting every vertex twice (this frame and last frame) in absolute world coordinates and subtracting the results. Both positions pick up rounding noise that doesn't cancel. A character who is standing still therefore gets motion vectors that jump randomly by 0.1–0.4 px, and fine detail shimmers. SkySteady swaps in rewritten vertex shaders that work **relative to the camera**, where the numbers stay small. The projection is mathematically the same, with about 1000 times less noise. The shaders are replaced while the game loads them, matched by checksum. This corrects the motion vectors that TAA and FSR *receive*. It doesn't change the game's TAA or FSR themselves.
 
 **Attached objects, skeleton, camera.** These three come from the game's own CPU code, so they happen on every GPU and with AA off. The add-on finds each piece of code by its exact bytes when it loads, and redirects it to an equivalent calculation in double precision:
 - **Attached objects:** where an object such as glasses sits on its character. The game's version fed its own rounding error back into the next frame, so glasses rocked by about ±0.25 mm.
@@ -170,6 +170,12 @@ The add-on never writes to game files. The CPU-side fixes change only the runnin
 - **The first-person camera fix covers the first-person camera.** The normal third-person camera keeps its look-at point metres away, where the same rounding is about 50 times smaller and not visible.
 
 ## FAQ
+
+**Does this fix the game's TAA?**
+No. It fixes the motion vectors the game hands to TAA, FSR and other temporal methods. In testing, the shimmer appeared with both the game's TAA and FSR, and went away with both once the motion vectors were corrected, so it wasn't specific to the game's TAA. Any flicker, blur or ghosting that comes from the TAA itself is a separate matter, and SkySteady doesn't change it.
+
+**Does the shimmer happen with anti-aliasing off?**
+It was much weaker with AA off, FXAA or SMAA, and hard to judge, because fine detail looks noisy in those modes anyway. AA off doesn't use motion vectors, so don't expect this fix to clean up ordinary aliasing. The other three fixes do help with AA off.
 
 **Why does the shimmer only show on AMD's native DX11 driver?**
 This is not fully explained. Captures show the **same motion-vector noise** with AMD native DX11 and with DXVK (DX11 to Vulkan) on the same PC. The AMD driver also calculates the shaders exactly as accurately as a reference fp32 implementation. So the noise is the game's, not a driver miscalculation. Why it becomes visible on AMD's native driver and not elsewhere is still open; the TAA pass itself was compared and is identical. Removing the noise at the source fixes it. Details: [docs/INVESTIGATION.md](docs/INVESTIGATION.md).

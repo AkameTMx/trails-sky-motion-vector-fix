@@ -10,12 +10,12 @@ How the shimmer was traced to the motion vectors and then to fp32 precision, inc
 
   | AA mode | Shimmer |
   |---|---|
-  | Off / FXAA / SMAA | none or minimal |
+  | Off / FXAA / SMAA | none or minimal (hard to judge: fine detail is noisy in these modes anyway) |
   | TAA | visible |
   | FSR (game) | worse |
   | DLAA / FSR 4 (OptiScaler) | worst |
 
-  Only modes that reuse history through per-pixel motion vectors shimmer, so the motion vectors were the prime suspect.
+  These are observations by eye from before the investigation; AA off was not re-tested or captured. The shimmer was clearly strongest in the modes that reuse history through per-pixel motion vectors, so the motion vectors were the prime suspect.
 - Ruled out beforehand: in-game settings, Adrenalin settings, frame-rate cap and vsync, clean driver install.
 
 ## Tools
@@ -51,7 +51,7 @@ How the shimmer was traced to the motion vectors and then to fp32 precision, inc
 
    The noise is as large as the true idle motion (about 0.1 px). It comes from fp32 cancellation, because positions sit around (-832, 10, 748). The AMD driver calculates exactly as well as any fp32 implementation.
 4. **Simulated fixes.** Projection-only camera-relative math still left 0.07–0.2 px of error. Full camera-relative math with a high-precision per-draw constant reached about 1e-4 px. The shared-constant fp32 form (see [TECHNICAL.md](TECHNICAL.md#4-the-fix-camera-relative-evaluation-with-a-shared-constant)) was just as accurate.
-5. **Diagnostic in game.** All 140 motion-vector vertex shaders the game loaded were patched so that the previous position equals the current one (velocity = camera jitter only). **The shimmer disappeared on native AMD DX11, with TAA and with FSR.** This confirmed the motion vectors as the cause. The diagnostic discards real motion, so it was only a test.
+5. **Diagnostic in game.** All 140 motion-vector vertex shaders the game loaded were patched so that the previous position equals the current one (velocity = camera jitter only). **The shimmer disappeared on native AMD DX11, with TAA and with FSR.** This confirmed the motion vectors as the cause. Because it happened with both, the shimmer wasn't specific to the game's own TAA shader, which was not modified. The diagnostic discards real motion, so it was only a test.
 6. **Real fix.** The camera-relative patch was verified in RenderDoc replay against the float64 reference (about 1000x lower error), tested in game (no shimmer, no ghosting), then extended from the 140 loaded shaders to all 1,745 recognisable shaders in `shader.pac`.
 7. **FSR 4.** Native DX11 + ReShade with the add-on (`dxgi.dll`) + OptiScaler (`winmm.dll`, `Dx11Upscaler = ffx_12`): FSR 4 runs and the shimmer is gone.
 

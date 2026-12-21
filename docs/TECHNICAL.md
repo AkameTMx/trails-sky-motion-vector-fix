@@ -40,7 +40,9 @@ velocity_px = prevPixel - curPixel + jitterDelta
 
 The anti-aliasing pass (TAA, or an upscaler hooked by OptiScaler) reads this target to find, for every pixel, where it was in the previous frame, and blends in history from that position. The motion vector is **trusted per pixel**, so error in it turns directly into a misaligned history sample.
 
-Spatial AA modes (off, FXAA, SMAA) don't use velocity, which is why they never shimmered. The more an AA mode relies on history, the worse the shimmer was (TAA < FSR < DLAA / FSR 4).
+Spatial modes (off, FXAA, SMAA) don't use velocity. There the shimmer was absent or much weaker, and hard to tell apart from ordinary aliasing. The more an AA mode relies on history, the worse the shimmer was (TAA < FSR < DLAA / FSR 4).
+
+The fix corrects this **input**. It doesn't modify the game's TAA pass, so any artefacts of that pass's own design (history filtering, clamping, sharpening) are outside its scope.
 
 ## 2. How the game computes motion vectors
 

@@ -1,6 +1,6 @@
 # Technical details
 
-SkySteady consists of four fixes for one underlying problem: the game does its position math in 32-bit floats in absolute world coordinates, and its maps lie hundreds or thousands of units from the origin, where a float can only resolve about 0.1 mm. Sections 1–8 cover the first and largest fix, the **motion vectors** (TAA/FSR shimmer). The other three are small, CPU-side patches of the running game's code: **attached objects** (§9), the **skeleton** (§10) and the **first-person camera** (§11). §12 explains how those patches are kept safe. For how the shimmer was found, see [INVESTIGATION.md](INVESTIGATION.md).
+SkySteady consists of four fixes for one underlying problem, plus a separate fix for gaps in a map model (§13). The problem: the game does its position math in 32-bit floats in absolute world coordinates, and its maps lie hundreds or thousands of units from the origin, where a float can only resolve about 0.1 mm. Sections 1–8 cover the first and largest fix, the **motion vectors** (TAA/FSR shimmer). The next three are small, CPU-side patches of the running game's code: **attached objects** (§9), the **skeleton** (§10) and the **first-person camera** (§11). §12 explains how those patches are kept safe. For how the shimmer was found, see [INVESTIGATION.md](INVESTIGATION.md).
 
 - [1. Rendering background](#1-rendering-background)
 - [2. How the game computes motion vectors](#2-how-the-game-computes-motion-vectors)
@@ -205,7 +205,7 @@ add o6.x, r10.z, r12.x                         ; clipPrev.x = M3 · rel + Kprev.
 
 **CPU-side fixes:** at load time the add-on installs the hooks for §9–§11 (see §12 for how they are found and kept safe).
 
-**Switches:** each of the four fixes can be switched on or off while the game runs.
+**Switches:** each fix can be switched on or off while the game runs (some take effect later, see README).
 - The settings panel appears under the add-on's entry in ReShade's **Add-ons** tab. ReShade hands add-ons its Dear ImGui functions as a table of function pointers (`ReShadeGetImGuiFunctionTable`). The add-on asks for the ImGui 1.86 table (version 18600, which ReShade keeps for compatibility) and calls the six entries it needs by index. If the table isn't available, the panel is skipped and the settings file still works.
 - The state is saved in `skysteady\settings.ini`, section `[fixes]`, keys `MotionVectors`, `Attachments`, `Skeleton`, `Camera` (1 = on, the default; 0 = off).
 - The CPU hooks stay installed when switched off. They check the switch each time they run and then take the game's original path.
@@ -393,12 +393,40 @@ In game, slow first-person turns stop smoothly. In a test session the exact dire
 
 ## 12. How the CPU-side patches stay safe
 
-The fixes in §9–§11 change the running game's code in memory, never the files on disk. The add-on is careful about where and how it does that:
+The fixes in §9–§11 and §13 change the running game's code in memory, never the files on disk. The add-on is careful about where and how it does that:
 
-- **Found by content, not by address.** Each hook site is located by a byte pattern of 72–251 bytes from `sora_2nd.exe` v1.5.0.0, with only call targets as wildcards. The patterns include the instructions' data offsets, so a match means the code really is the same. A hook is installed only if its pattern occurs **exactly once** in the exe's `.text` section. Otherwise the fix is reported as "not available" in the panel and the log, and that code isn't touched. This is what happens after a game update that changes the code, or on another game.
+- **Found by content, not by address.** Each hook site is located by a byte pattern of 66–251 bytes from `sora_2nd.exe` v1.5.0.0, with only call targets as wildcards. The patterns include the instructions' data offsets, so a match means the code really is the same. A hook is installed only if its pattern occurs **exactly once** in the exe's `.text` section. Otherwise the fix is reported as "not available" in the panel and the log, and that code isn't touched. This is what happens after a game update that changes the code, or on another game.
 - **Small, verifiable stubs.** The hook sites are replaced with a 5-byte `jmp` to a stub placed within ±2 GB of the code. The stub replays the instructions it replaced, or calls a C function that does the math. The stubs are generated from bytes at runtime, so any C compiler can build the add-on, and they were checked with a disassembler.
 - **Writes happen before the game runs the code.** The add-on loads with the graphics device, before the game's world update starts. The attachment hook is written with a single atomic 8-byte store.
 - **Fallback everywhere.** Each fix checks its switch on every call, and checks its inputs (recorded parents, matching values). When anything is off or unknown, the game's original computation runs.
 - **The add-on stays loaded.** Once a hook is installed, the add-on pins itself in memory, since the game's code now jumps into it.
 
 **Other games and versions:** the patterns are from 2nd Chapter v1.5.0.0. On *Trails in the Sky 1st Chapter* (same engine, untested), any pattern that occurs exactly once is the same code and its fix applies; the others report "not available".
+
+## 13. Map holes: gaps in a map model
+
+### Symptom
+
+On map `mp5400` (2nd Chapter) you can see through the world in two places: at the side of a bridge where it meets the grass, and under the edge of a tunnel's floor.
+
+### Root cause
+
+Faces are missing in `asset/common/model/mp5400.mdl`. It is not a culling or precision problem.
+
+- **Bridge** (mesh 17, part 0): the ledge runs to z = -390, but the trim and wall under it end at z = -388.5.
+- **Tunnel** (mesh 14, part 1): the floor (y = 0) ends at z = -295.35, 0.125 units above the ground outside, and the step has no front. The collision mesh has the same step, so the heights are intended.
+
+### The fix
+
+Models store each vertex attribute as a separate list. The game reads a list into its own memory, then creates the GPU buffer from it. The hook (`+595D64`) sits between the two and edits existing vertices; it adds none.
+
+- **Bridge:** 40 vertices move from z = -388.5 to -390, and their texture coordinates continue at the same rate.
+- **Tunnel:** floor tile 837–840 is stretched over its neighbour 905–908, which has the same width and lies in the same plane. The freed neighbour becomes the front of the step, with the floor's texture continued over the edge.
+
+A list is changed only if its header and a 64-bit hash of its whole content match the original, so no other model is affected. The edit happens while a map loads, so the switch takes effect the next time the area is loaded. The fix is used only when the game's exe is `sora_2nd.exe`; in other games no hook is installed and the switch is not shown.
+
+The separate model `mp5401`, another version of the same area, is not changed.
+
+### Verification
+
+Offline, the real stub was run over all 5,641 vertex lists of 46 models: exactly the 6 intended lists change, and none with the switch off.

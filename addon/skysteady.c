@@ -1,9 +1,9 @@
 // SkySteady: a ReShade (6.8+, add-on API v20) add-on in plain C for Trails in the Sky 1st/2nd Chapter.
-// It fixes fp32 precision problems that appear far from the map origin. Each fix can be switched on or off in
+// It fixes fp32 precision problems that appear far from the map origin, and gaps in map models. Each fix can be switched on or off in
 // ReShade's Add-ons tab (all on by default; saved to skysteady\settings.ini):
 //  - Motion vectors: on create_pipeline, every vertex shader blob is identified by its DXBC checksum
 //    (bytes 4..19); if <addon dir>\skysteady\<hash>.cso exists, it replaces the game's VS bytecode.
-//  - Attachments, Skeleton, Camera: small hooks in the running game's CPU code, found by byte patterns.
+//  - Attachments, Skeleton, Camera, Map holes: small hooks in the running game's CPU code, found by byte patterns.
 // Log: skysteady\skysteady_log.txt. See README.md and docs/TECHNICAL.md.
 // Debugging: skysteady\dump.on writes the original VS blobs to skysteady\dump\<hash>.cso;
 //            skysteady\skelfix.diag logs the skeleton fix's counters once per second.
@@ -16,9 +16,9 @@
 #include <string.h>
 #include <math.h>
 
-#define SKYSTEADY_VERSION "2.0.2"
+#define SKYSTEADY_VERSION "2.1.0"
 __declspec(dllexport) const char *NAME = "SkySteady";
-__declspec(dllexport) const char *DESCRIPTION = "Steadier Trails in the Sky: corrects the motion vectors given to TAA/FSR (shimmer on characters) and fixes shaking glasses and props, stepping fingers and juddering slow camera turns. Each fix can be switched off below.";
+__declspec(dllexport) const char *DESCRIPTION = "Steadier Trails in the Sky: corrects the motion vectors given to TAA/FSR (shimmer on characters) and fixes shaking glasses and props, stepping fingers and juddering slow camera turns. In 2nd Chapter it also fixes missing textures in a late game area. Each fix can be switched off below.";
 
 typedef struct { uint32_t type; uint32_t count; void *data; } pipeline_subobject;
 typedef struct { const void *code; size_t code_size; const char *entry_point;
@@ -34,9 +34,9 @@ static long g_seen, g_replaced, g_dumped, g_unique, g_failed;
 
 // The fixes and their switches. g_on is read by the hooks while the game runs (the camera stub reads its own
 // copy in the stash). g_fx_status is NULL when the fix is available, else the reason it isn't.
-enum { FX_MV, FX_ATTACH, FX_SKEL, FX_CAM, FX_N };
-static volatile LONG g_on[FX_N] = { 1, 1, 1, 1 };
-static const wchar_t *const FX_KEY[FX_N] = { L"MotionVectors", L"Attachments", L"Skeleton", L"Camera" };
+enum { FX_MV, FX_ATTACH, FX_SKEL, FX_CAM, FX_MAP, FX_N };
+static volatile LONG g_on[FX_N] = { 1, 1, 1, 1, 1 };
+static const wchar_t *const FX_KEY[FX_N] = { L"MotionVectors", L"Attachments", L"Skeleton", L"Camera", L"MapHoles" };
 static const char *g_fx_status[FX_N];
 
 static void logf_(const char *fmt, ...)
@@ -792,8 +792,131 @@ static void install_camfix(void)
     logf_("camera fix applied (hooks at exe+%llX, +%llX)", (unsigned long long)(mc + CF_CTRL_SITE - mod), (unsigned long long)(mv + CF_VIEW_SITE - mod));
 }
 
+// ---------- Map holes ----------
+// A few map models have small gaps you can see through. Models store their vertices as separate lists (positions,
+// normals, texture coordinates, ...). The game reads each list into its own memory and hands it to the graphics card;
+// the hook sits between the two and moves the few vertices that close a gap. A list is only changed if its header and
+// a hash of its whole content match the known original. No model data is added and no file is changed.
+// Switch: "MapHoles" (applies when a map is loaded). Only in 2nd Chapter: 1st Chapter doesn't have this area.
+static const char MF_PAT[] =   // 595D4C: vertex list read into rdi (rbx = list header), before the GPU buffer is made
+    "44 8b 43 04 48 8b f8 48 8b 45 d7 48 8b d7 48 8b c8 4c 8b 08 41 ff 51 38 8b 0b 8b 53 04 8b 43 08 83 f9 07 0f 85 90 00 00 00 "
+    "89 45 07 45 33 c9 49 8b 07 4c 8b c7 89 4d ff 49 8b cf 89 55 03 48 8d 55 ff";
+enum { MF_SITE = 0x18, MF_RESUME = 0x1D };   // hook at "mov ecx,[rbx]; mov edx,[rbx+4]"
+typedef struct { uint32_t type, size, stride, mesh, part; } mf_header_t;   // as in the model file
+typedef struct { mf_header_t h; uint64_t hash; } mf_list_t;
+typedef struct { int list, comp; float value; const uint16_t *idx; int n; } mf_edit_t;   // set component comp of these vertices
+#define MF_COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+// Gap 1: an edge that ends too early is extended, and its texture continues at the same rate (docs/TECHNICAL.md).
+static const uint16_t MF_GAP1_END[] = { 872, 882, 886, 889, 892, 896, 897, 902, 903, 1391, 1393, 1415, 1418, 1419, 1464, 1465, 1514, 1515, 1586, 1587, 3690, 3700, 3704, 3707, 3710, 3714, 3715, 3720, 3721, 4209, 4211, 4233, 4236, 4237, 4282, 4283, 4332, 4333, 4404, 4405 };
+static const uint16_t MF_GAP1_U0[] = { 872, 882, 902, 903, 1415, 1418, 1419, 3690, 3700, 3720, 3721, 4233, 4236, 4237 };
+static const uint16_t MF_GAP1_U1[] = { 1464, 1465, 4282, 4283 };
+static const uint16_t MF_GAP1_U2[] = { 886, 889, 892, 896, 897, 1391, 1393, 3704, 3707, 3710, 3714, 3715, 4209, 4211 };
+static const uint16_t MF_GAP1_U3[] = { 1514, 4332 };
+static const uint16_t MF_GAP1_U4[] = { 1515, 4333 };
+static const uint16_t MF_GAP1_U5[] = { 1586, 4404 };
+static const uint16_t MF_GAP1_U6[] = { 1587, 4405 };
+static const mf_list_t MF_LISTS[] = {
+    { { 0, 215580, 12, 17, 0 }, 0x0d04d88bc0c2c182ull },
+    { { 4, 143720, 8, 17, 0 }, 0xafc4d251c4b0c72cull },
+    { { 0, 16260, 12, 14, 1 }, 0x3c4b5d57ff95c574ull },
+    { { 1, 5420, 4, 14, 1 }, 0x66a6d515fe0fe2c7ull },
+    { { 2, 5420, 4, 14, 1 }, 0x6cd7b523f80796d7ull },
+    { { 4, 10840, 8, 14, 1 }, 0xb74b095c78af45d8ull } };
+static const mf_edit_t MF_EDITS[] = {
+    { 0, 2, -390.0f, MF_GAP1_END, MF_COUNT(MF_GAP1_END) },
+    { 1, 0, 1.12506f, MF_GAP1_U0, MF_COUNT(MF_GAP1_U0) },
+    { 1, 0, 2.27248f, MF_GAP1_U1, MF_COUNT(MF_GAP1_U1) },
+    { 1, 0, 2.62496f, MF_GAP1_U2, MF_COUNT(MF_GAP1_U2) },
+    { 1, 0, 3.12964f, MF_GAP1_U3, MF_COUNT(MF_GAP1_U3) },
+    { 1, 0, 3.12971f, MF_GAP1_U4, MF_COUNT(MF_GAP1_U4) },
+    { 1, 0, 3.12996f, MF_GAP1_U5, MF_COUNT(MF_GAP1_U5) },
+    { 1, 0, 3.13003f, MF_GAP1_U6, MF_COUNT(MF_GAP1_U6) } };
+// Gap 2: a step without a front. One floor tile is stretched over its neighbour in the same plane, and the neighbour
+// becomes the front of the step (docs/TECHNICAL.md).
+typedef struct { int list, vert, bytes; union { float f[3]; uint8_t b[4]; } v; } mf_put_t;   // overwrite one vertex in a list
+static const mf_put_t MF_PUTS[] = {
+    { 2, 839, 12, { .f = { -1557.78186f, 0.0f, -295.350006f } } },
+    { 2, 840, 12, { .f = { -1559.56372f, 0.0f, -295.350006f } } },
+    { 2, 905, 12, { .f = { -1552.43591f, 0.0f, -295.350006f } } },
+    { 2, 906, 12, { .f = { -1559.56409f, 0.0f, -295.350006f } } },
+    { 2, 907, 12, { .f = { -1552.43591f, -0.125f, -295.350006f } } },
+    { 2, 908, 12, { .f = { -1559.56409f, -0.125f, -295.350006f } } },
+    { 3, 905, 4, { .b = { 0, 0, 127, 0 } } },
+    { 3, 906, 4, { .b = { 0, 0, 127, 0 } } },
+    { 3, 907, 4, { .b = { 0, 0, 127, 0 } } },
+    { 3, 908, 4, { .b = { 0, 0, 127, 0 } } },
+    { 4, 905, 4, { .b = { 0, 127, 0, 0 } } },
+    { 4, 906, 4, { .b = { 0, 127, 0, 0 } } },
+    { 4, 907, 4, { .b = { 0, 127, 0, 0 } } },
+    { 4, 908, 4, { .b = { 0, 127, 0, 0 } } },
+    { 5, 839, 8, { .f = { 0.757020533f, 0.683238149f } } },
+    { 5, 840, 8, { .f = { 0.757020712f, 0.79461509f } } },
+    { 5, 905, 8, { .f = { 0.757019758f, 0.349107146f } } },
+    { 5, 906, 8, { .f = { 0.757020712f, 0.79461509f } } },
+    { 5, 907, 8, { .f = { 0.749207258f, 0.349107146f } } },
+    { 5, 908, 8, { .f = { 0.749208212f, 0.79461509f } } } };
+static bool g_mf_hooked;
+static long g_mf_lists;
+
+static uint64_t mf_hash(const uint8_t *p, size_t n)   // FNV-1a
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h;
+}
+static void mf_fix(const mf_header_t *h, uint8_t *data)
+{
+    if (!g_on[FX_MAP] || !data) return;
+    for (int l = 0; l < MF_COUNT(MF_LISTS); ++l) {
+        if (memcmp(h, &MF_LISTS[l].h, sizeof *h) || mf_hash(data, h->size) != MF_LISTS[l].hash) continue;
+        for (int e = 0; e < MF_COUNT(MF_EDITS); ++e) {
+            const mf_edit_t *d = &MF_EDITS[e];
+            if (d->list != l) continue;
+            for (int i = 0; i < d->n; ++i) memcpy(data + (size_t)d->idx[i] * h->stride + 4 * d->comp, &d->value, 4);
+        }
+        for (int i = 0; i < MF_COUNT(MF_PUTS); ++i)
+            if (MF_PUTS[i].list == l) memcpy(data + (size_t)MF_PUTS[i].vert * h->stride, &MF_PUTS[i].v, (size_t)MF_PUTS[i].bytes);
+        InterlockedIncrement(&g_mf_lists);
+        logf_("map holes: corrected vertex list %d of %d", l + 1, MF_COUNT(MF_LISTS));
+        return;
+    }
+}
+static size_t mf_stub(uint8_t *p, uint8_t *resume)   // right after a call: volatile registers are free, stack is ready for a call
+{
+    emit_t e = { p, 0 };
+    em(&e, "48 89 D9 48 89 FA");                   // mov rcx, rbx (header); mov rdx, rdi (data)
+    em_call(&e, (void *)mf_fix);
+    em(&e, "8B 0B 8B 53 04");                      // original: mov ecx, [rbx]; mov edx, [rbx+4]
+    em_jmp(&e, resume);
+    return e.n;
+}
+static bool g_sky2;   // running in Trails in the Sky 2nd Chapter
+static bool is_sky2(const wchar_t *exe)
+{
+    const wchar_t *s = wcsrchr(exe, L'\\');
+    return _wcsicmp(s ? s + 1 : exe, L"sora_2nd.exe") == 0;
+}
+static void install_mapfix(void)
+{
+    if (!g_sky2) { logf_("map holes fix: only for Trails in the Sky 2nd Chapter; not used in this game"); return; }
+    g_fx_status[FX_MAP] = "not available: the game code was not recognised (other game or version?)";
+    uint8_t *mod = (uint8_t *)GetModuleHandleW(NULL);
+    int c;
+    uint8_t *m = find_unique(mod, MF_PAT, &c);
+    if (c != 1) { logf_("map holes fix: code pattern found %d times (expected 1); not applied", c); return; }
+    uint8_t *stub = af_alloc_near(m, 4096);
+    if (!stub) { logf_("map holes fix: out of memory; not applied"); return; }
+    mf_stub(stub, m + MF_RESUME);
+    DWORD oldp; VirtualProtect(stub, 4096, PAGE_EXECUTE_READ, &oldp); FlushInstructionCache(GetCurrentProcess(), stub, 4096);
+    HMODULE pin; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void *)install_mapfix, &pin);
+    if (!write_jmp(m + MF_SITE, 5, stub)) { logf_("map holes fix: could not write the hook; not applied"); return; }
+    g_mf_hooked = true;
+    g_fx_status[FX_MAP] = NULL;
+    logf_("map holes fix applied (hook at exe+%llX)", (unsigned long long)(m + MF_SITE - mod));
+}
+
 // ---------- Settings ----------
-// skysteady\settings.ini, section [fixes]: MotionVectors, Attachments, Skeleton, Camera = 1 (on) or 0 (off).
+// skysteady\settings.ini, section [fixes]: MotionVectors, Attachments, Skeleton, Camera, MapHoles = 1 (on) or 0 (off).
 static void settings_path(wchar_t *p) { swprintf(p, MAX_PATH, L"%ls\\settings.ini", g_dir); }
 static void load_settings(void)
 {
@@ -835,13 +958,15 @@ static const char *const FX_LABEL[FX_N] = {
     "Motion vectors (corrected input for TAA / FSR)",
     "Attached objects (shaking glasses and props)",
     "Skeleton (fingers and body moving in tiny steps)",
-    "First-person camera (judder in slow camera turns)" };
+    "First-person camera (judder in slow camera turns)",
+    "Map hole fix" };
 static const char *const FX_HELP[FX_N] = {
     ("Corrects the motion vectors the game gives to TAA and FSR, which removes shimmer on characters. Takes effect for shaders loaded after the "
      "change: restart the game to switch it completely."),
     "Computes where attached objects sit on a character in double precision.",
     "Computes the bone matrices sent to the GPU in double precision.",
-    "Uses the exact view direction instead of a rounded look-at point." };
+    "Uses the exact view direction instead of a rounded look-at point.",
+    "Fix for missing textures in a late game area. Takes effect the next time the area is loaded." };
 
 static bool g_old_addon;   // shimfix.addon64 (version 1.x of this add-on) is loaded as well
 
@@ -849,9 +974,10 @@ static void on_settings(void *runtime)
 {
     (void)runtime;
     if (g_old_addon) { ig_wrapped("Warning: shimfix.addon64, the old version of this add-on, is also installed. Delete it and its shimfix folder from the game folder."); ((ig_void_fn)g_ig[IG_Spacing])(); }
-    ig_wrapped("All fixes are on by default. Changes apply immediately and are saved to skysteady\\settings.ini.");
+    ig_wrapped("All fixes are on by default. Changes apply immediately unless noted, and are saved to skysteady\\settings.ini.");
     ((ig_void_fn)g_ig[IG_Spacing])();
     for (int i = 0; i < FX_N; ++i) {
+        if (i == FX_MAP && !g_sky2) continue;
         bool v = g_on[i] != 0;
         if (((ig_checkbox_fn)g_ig[IG_Checkbox])(FX_LABEL[i], &v)) set_fix(i, v);
         if (g_fx_status[i]) { char b[160]; snprintf(b, sizeof b, "    %s", g_fx_status[i]); ig_wrapped(b); }
@@ -919,20 +1045,23 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r)
         if (!ra(h, RESHADE_API_VERSION)) { logf_("ReShadeRegisterAddon failed (API version mismatch?)"); return FALSE; }
         re(EV_CREATE_PIPELINE, (void *)on_create_pipeline);
         load_settings();
-        logf_("---- SkySteady " SKYSTEADY_VERSION " loaded (dump=%d) ---- fixes: motion vectors %s, attachments %s, skeleton %s, camera %s",
-              (int)g_dump, g_on[FX_MV] ? "on" : "off", g_on[FX_ATTACH] ? "on" : "off", g_on[FX_SKEL] ? "on" : "off", g_on[FX_CAM] ? "on" : "off");
+        wchar_t exe[MAX_PATH] = L""; GetModuleFileNameW(NULL, exe, MAX_PATH); g_sky2 = is_sky2(exe);
+        logf_("---- SkySteady " SKYSTEADY_VERSION " loaded (dump=%d) ---- fixes: motion vectors %s, attachments %s, skeleton %s, camera %s, map holes %s",
+              (int)g_dump, g_on[FX_MV] ? "on" : "off", g_on[FX_ATTACH] ? "on" : "off", g_on[FX_SKEL] ? "on" : "off", g_on[FX_CAM] ? "on" : "off", !g_sky2 ? "not used" : g_on[FX_MAP] ? "on" : "off");
         check_shaders();
         g_old_addon = GetModuleHandleW(L"shimfix.addon64") != NULL;
         if (g_old_addon) logf_("WARNING: shimfix.addon64 (version 1.x) is also loaded. Delete it and its shimfix folder; skysteady.addon64 replaces both.");
         install_attachfix();
         install_skelfix();
         install_camfix();
+        install_mapfix();
         register_settings(rs);
     } else if (reason == DLL_PROCESS_DETACH) {
         logf_("unload: VS creations %ld, replaced %ld (distinct fixed shaders %ld, read failures %ld), dumped %ld", g_seen, g_replaced, g_unique, g_failed, g_dumped);
         if (g_af_ret) logf_("unload: attach fix computations %ld (degenerate %ld; locator from skeleton %ld, stored %ld)", g_af_calls, g_af_singular, g_af_exact_loc, g_af_stored_loc);
         if (g_pt) logf_("unload: skeleton fix: node updates %ld; bones exact %ld, fallback %ld (no root %ld), levels re-anchored %ld, rotation-only %ld; previous-frame exact %ld, fallback %ld; discarded results %ld", g_sf_nodes, g_sf_exact, g_sf_fallback, g_sf_noroot, g_sf_relinked, g_sf_rotonly, g_sf_prev_hit, g_sf_prev_miss, g_sf_disagree);
         if (g_cf) logf_("unload: camera fix: precise view direction used %ld times", g_cf->hits);
+        if (g_mf_hooked) logf_("unload: map holes: vertex lists corrected %ld", g_mf_lists);
         HMODULE rs = find_reshade();
         if (rs) { unreg_addon_fn ua = (unreg_addon_fn)GetProcAddress(rs, "ReShadeUnregisterAddon"); if (ua) ua(h); }
     }

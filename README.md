@@ -1,6 +1,6 @@
 # SkySteady: precision fixes for Trails in the Sky 1st & 2nd Chapter
 
-A ReShade add-on, plus a build tool, that makes *Trails in the Sky 1st Chapter* and *2nd Chapter* (PC, DirectX 11) look **steady**. It removes shimmer and several kinds of shaking that all have the same cause. The game does its position math in 32-bit floats measured from the centre of the map, and its maps lie hundreds or thousands of units from that centre, where a 32-bit float can only resolve about 0.1 mm. Small as that is, it shows up as visible jitter.
+A ReShade add-on, plus a build tool, that makes *Trails in the Sky 1st Chapter* and *2nd Chapter* (PC, DirectX 11) look **steady**. It removes shimmer and several kinds of shaking that all have the same cause. The game does its position math in 32-bit floats measured from the centre of the map, and its maps lie hundreds or thousands of units from that centre, where a 32-bit float can only resolve about 0.1 mm. Small as that is, it shows up as visible jitter. It also fixes missing textures in a late game area of 2nd Chapter.
 
 | Fix | What you see without it | Who's affected |
 |---|---|---|
@@ -8,6 +8,7 @@ A ReShade add-on, plus a build tool, that makes *Trails in the Sky 1st Chapter* 
 | **Attached objects** | Glasses and hand-held props shake on the character | Everyone |
 | **Skeleton** | Fingers and limbs move in tiny steps instead of smoothly | Everyone |
 | **First-person camera** | The whole picture judders at the end of a slow camera turn, outdoors | Everyone |
+| **Map hole fix** | Missing textures in a late game area | Everyone, 2nd Chapter only |
 
 Each fix can be switched on or off in ReShade's Add-ons tab. All are on by default. No game files are modified.
 
@@ -17,8 +18,8 @@ Each fix can be switched on or off in ReShade's Add-ons tab. All are on by defau
 
 | Game | Status |
 |---|---|
-| Trails in the Sky 2nd Chapter (v1.5.0.0) | **All four fixes tested** in game on an RX 9070 XT |
-| Trails in the Sky 1st Chapter | **Not yet tested.** Same engine. The motion-vector fix is expected to work, since the build tool reads each game's shader layout automatically. The other three fixes apply only if the add-on finds exactly the same game code. If not, they show as "not available" and stay out of the way. Feedback welcome. |
+| Trails in the Sky 2nd Chapter (v1.5.0.0) | **All five fixes tested** in game on an RX 9070 XT |
+| Trails in the Sky 1st Chapter | **Not yet tested.** Same engine. The motion-vector fix is expected to work, since the build tool reads each game's shader layout automatically. The attached-object, skeleton and camera fixes apply only if the add-on finds exactly the same game code. If not, they show as "not available" and stay out of the way. The map hole fix is for 2nd Chapter only and isn't shown. Feedback welcome. |
 | Daybreak-engine games (Trails through Daybreak, Trails beyond the Horizon, …) | Not supported. Different archive format and shader code; see [docs/TECHNICAL.md](docs/TECHNICAL.md#other-falcom-games). |
 
 ## Contents
@@ -53,6 +54,8 @@ Deeper reading:
 - **Skeleton:** the bone matrices sent to the graphics card. The game builds them bone by bone in world coordinates, rounding at every step.
 - **First-person camera:** the view direction. The game derives it from a look-at point only 10 cm ahead of the eye, which outdoors can only move in steps that turn the view by about 2 pixels.
 
+**Map hole fix.** This one isn't about rounding: a few surfaces are missing in a map model. The add-on corrects the model's data in memory while the area loads, and only if that data matches the original exactly.
+
 If the expected code isn't found exactly once, for example after a game update, that fix doesn't apply and the add-on says so. The game's code is changed in memory only.
 
 ## Why you build the shaders yourself
@@ -63,7 +66,7 @@ The fixed shaders are modified copies of the game's own compiled shaders, so the
 3. It patches those shaders and checks that your GPU driver accepts them.
 4. It writes them into the game folder.
 
-It takes a few minutes, once per game version. The other three fixes don't need any build step.
+It takes a few minutes, once per game version. The other fixes don't need any build step.
 
 ## Requirements
 
@@ -81,7 +84,7 @@ It takes a few minutes, once per game version. The other three fixes don't need 
    - Select the game's exe and choose **Microsoft DirectX 10/11/12**. ReShade installs itself as `dxgi.dll` in the game folder.
    - You don't need to pick any effect shaders.
 2. **Download SkySteady**: the latest release zip, which contains `skysteady.addon64` and the `tools\` folder.
-3. **Copy `skysteady.addon64`** into the game folder, next to the game's exe. The attached-object, skeleton and camera fixes now work.
+3. **Copy `skysteady.addon64`** into the game folder, next to the game's exe. All fixes except the motion-vector fix now work.
 4. **Build and install the fixed shaders** for the motion-vector fix. On AMD this is the main fix; on NVIDIA you can skip it. Open a command prompt in the extracted folder and run:
    ```bat
    python tools\build_shaders.py --install ^
@@ -104,7 +107,7 @@ It takes a few minutes, once per game version. The other three fixes don't need 
 
 ## Upgrading
 
-**From SkySteady 2.0.0 or 2.0.1:** close the game and replace `skysteady.addon64`. The fixed shaders stay valid.
+**From SkySteady 2.0.x:** close the game and replace `skysteady.addon64`. There are no new files, and the fixed shaders stay valid.
 
 **From shimfix 1.x:**
 
@@ -119,6 +122,7 @@ Press **Home** in game, open the **Add-ons** tab and expand **SkySteady**. Each 
 
 - **Motion vectors**: takes effect for shaders the game loads after the change. Restart the game to switch it completely.
 - **Attached objects**, **Skeleton**, **First-person camera**: take effect immediately.
+- **Map hole fix**: takes effect the next time the area is loaded. Only shown in 2nd Chapter.
 
 The settings are saved in `skysteady\settings.ini`. You can also edit that file directly (`1` = on, `0` = off). A fix whose game code wasn't found, or the motion-vector fix without built shaders, shows "not available".
 
@@ -142,11 +146,12 @@ With the motion-vector fix, AMD users can stay on native DX11 instead of switchi
 The settings panel shows each fix as available or "not available". After you quit the game, `skysteady\skysteady_log.txt` has the details:
 
 ```
----- SkySteady 2.0.2 loaded (dump=0) ---- fixes: motion vectors on, attachments on, skeleton on, camera on
+---- SkySteady 2.1.0 loaded (dump=0) ---- fixes: motion vectors on, attachments on, skeleton on, camera on, map holes on
 1745 fixed shaders in the skysteady folder
 attach fix applied (hook at exe+59B0B8)
 skeleton fix applied (hooks at exe+5DF910, +62436E, +62481A, +624641)
 camera fix applied (hooks at exe+272696, +5C3D87)
+map holes fix applied (hook at exe+595D64)
 ...
 unload: VS creations 3377, replaced 2580 (distinct fixed shaders 141, read failures 0), dumped 0
 ```
@@ -170,7 +175,7 @@ The add-on never writes to game files. The CPU-side fixes change only the runnin
 
 - **A few unusual shaders are left unpatched.** On 2nd Chapter, 7 of 1,752 motion-vector shaders use code shapes the patcher doesn't recognise. They are left original rather than patched by guesswork. None of them were among the shaders the game loaded during testing. The build tool lists any skipped shaders; the 2nd Chapter list is in [docs/TECHNICAL.md](docs/TECHNICAL.md#coverage).
 - **First load of each shader may stutter once.** The patched shaders count as new to the GPU driver, so the driver compiles them the first time they appear. After that, the driver's shader cache handles them as usual.
-- **Tested on one AMD RDNA4 system (RX 9070 XT) with 2nd Chapter v1.5.0.0.** Other GPUs and 1st Chapter are untested. The motion-vector shimmer was only observed on AMD's native DX11 driver, but the other three fixes address CPU-side problems that should appear on every GPU.
+- **Tested on one AMD RDNA4 system (RX 9070 XT) with 2nd Chapter v1.5.0.0.** Other GPUs and 1st Chapter are untested. The motion-vector shimmer was only observed on AMD's native DX11 driver, but the other fixes address problems that should appear on every GPU.
 - **The first-person camera fix covers the first-person camera.** The normal third-person camera keeps its look-at point metres away, where the same rounding is about 50 times smaller and not visible.
 
 ## FAQ
@@ -179,33 +184,33 @@ The add-on never writes to game files. The CPU-side fixes change only the runnin
 No. It fixes the motion vectors the game hands to TAA, FSR and other temporal methods. In testing, the shimmer appeared with both the game's TAA and FSR, and went away with both once the motion vectors were corrected, so it wasn't specific to the game's TAA. Any flicker, blur or ghosting that comes from the TAA itself is a separate matter, and SkySteady doesn't change it.
 
 **Does the shimmer happen with anti-aliasing off?**
-It was much weaker with AA off, FXAA or SMAA, and hard to judge, because fine detail looks noisy in those modes anyway. AA off doesn't use motion vectors, so don't expect this fix to clean up ordinary aliasing. The other three fixes do help with AA off.
+It was much weaker with AA off, FXAA or SMAA, and hard to judge, because fine detail looks noisy in those modes anyway. AA off doesn't use motion vectors, so don't expect this fix to clean up ordinary aliasing. The other fixes do help with AA off.
 
 **Why does the shimmer only show on AMD's native DX11 driver?**
 This is not fully explained. Captures show the **same motion-vector noise** with AMD native DX11 and with DXVK (DX11 to Vulkan) on the same PC. The AMD driver also calculates the shaders exactly as accurately as a reference fp32 implementation. So the noise is the game's, not a driver miscalculation. Why it becomes visible on AMD's native driver and not elsewhere is still open; the TAA pass itself was compared and is identical. Removing the noise at the source fixes it. Details: [docs/INVESTIGATION.md](docs/INVESTIGATION.md).
 
 **Does this change how the game looks?**
-Only where the game was wrong. Positions move by hundredths of a millimetre or hundredths of a pixel, toward the exact values. Geometry, lighting, materials and animation are untouched, and moving objects still get correct motion vectors, so there is no extra ghosting.
+Only where the game was wrong. Positions move by hundredths of a millimetre or hundredths of a pixel, toward the exact values. The map hole fix adds the missing surfaces in one area. Other geometry, lighting, materials and animation are untouched, and moving objects still get correct motion vectors, so there is no extra ghosting.
 
 **Can I use DXVK with this?**
-For the shimmer there is no need, since DXVK already hides it. The point of the motion-vector fix is to stay on native DX11, which OptiScaler's FSR 4 path requires on Windows. The other three fixes work either way.
+For the shimmer there is no need, since DXVK already hides it. The point of the motion-vector fix is to stay on native DX11, which OptiScaler's FSR 4 path requires on Windows. The other fixes work either way.
 
 **Is it safe?**
-Single-player games, no anti-cheat. The add-on replaces vertex shader bytecode while it's being loaded, and redirects three small calculations in the running game's memory. Each redirect is applied only if the add-on finds exactly the code it expects, and falls back to the game's own code whenever anything is unexpected. It never modifies game files and is removed by deleting two items. The build tool only reads the game's archive and writes into `skysteady\`. Details: [docs/TECHNICAL.md](docs/TECHNICAL.md#12-how-the-cpu-side-patches-stay-safe).
+Single-player games, no anti-cheat. The add-on replaces vertex shader bytecode while it's being loaded, and redirects a few small pieces of the running game's code in memory. Each redirect is applied only if the add-on finds exactly the code it expects, and falls back to the game's own code whenever anything is unexpected. It never modifies game files and is removed by deleting two items. The build tool only reads the game's archive and writes into `skysteady\`. Details: [docs/TECHNICAL.md](docs/TECHNICAL.md#12-how-the-cpu-side-patches-stay-safe).
 
 **Does it affect performance?**
 No FPS change was noticed in testing.
 - Each patched shader runs about 50 extra simple arithmetic instructions per vertex, with no extra memory reads.
 - The skeleton fix does some double-precision math per bone, a few tens of thousands of bones per second in busy scenes.
-- The other two fixes are negligible.
+- The other fixes are negligible.
 
 **Why "SkySteady"?**
-Every fix makes something steadier that the rounding made shake: motion vectors, props, bones and the camera.
+The original fixes each make something steadier that the rounding made shake: motion vectors, props, bones and the camera.
 
 ## Repository layout
 
 ```
-addon/skysteady.c        ReShade add-on (plain C, single file): shader replacement, the three CPU-side fixes, settings panel
+addon/skysteady.c        ReShade add-on (plain C, single file): shader replacement, the CPU-side fixes, settings panel
 addon/skysteady.rc       version information shown in ReShade (optional)
 tools/build_shaders.py   game folder -> extract -> detect layout -> disassemble -> patch -> assemble -> validate
 tools/patch_vs.py        the shader rewrite (camera-relative motion vectors)

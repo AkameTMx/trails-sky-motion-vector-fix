@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.0
+
+**New: Map hole fix** (2nd Chapter only). A fix for missing textures in a late game area, where you could see through the map in two spots. It has its own tickbox, on by default, and takes effect the next time the area is loaded. No game files are changed. In other games the tickbox isn't shown. Details, including the location: [docs/TECHNICAL.md](docs/TECHNICAL.md#13-map-holes-gaps-in-a-map-model).
+
+The other fixes are unchanged.
+
+**Upgrading from 2.0.x:** replace `skysteady.addon64`. There are no new files, and the shaders don't need rebuilding.
+
 ## 2.0.2
 
 **Fixed:** very rarely, part of a character could shoot out like a beam for an instant while the skeleton fix was on. Versions 2.0.0 and 2.0.1 are affected, so updating is recommended.
